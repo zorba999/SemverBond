@@ -1,0 +1,17 @@
+node_modules
+dist
+.vercel
+.DS_Store
+
+# Secrets - never commit. The deployer key lives here.
+.env
+.env.local
+.env.*.local
+
+# NOTE: src/lib/deployment.json is deliberately NOT ignored. It holds only the
+# public contract address and is imported at build time, so Vercel needs it in
+# the repo or the build fails on a fresh clone.
+
+# Python bytecode from linting
+__pycache__/
+*.pyc
