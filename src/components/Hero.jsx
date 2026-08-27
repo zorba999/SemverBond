@@ -80,7 +80,7 @@ export default function Hero({ stats }) {
 
         <p className="hero__lede hero__reveal reveal">
           Nobody has ever had to keep it. <strong>1.5.0</strong> says
-          &ldquo;nothing breaks&rdquo; and sometimes everything does — and the
+          &ldquo;nothing breaks&rdquo; and sometimes everything does, and the
           only person who gets to rule on that is the person who shipped it.
           SemverBond makes maintainers write the rule down, stake money on it,
           and hand the verdict to validators who have no side in the fight.

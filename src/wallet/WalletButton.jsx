@@ -121,8 +121,8 @@ export default function WalletButton() {
               >
                 <span className="wallet__optionName">Burner wallet</span>
                 <span className="wallet__optionDesc">
-                  Generated here, kept in this browser. No extension, no faucet —
-                  StudioNet is gasless. Best way to try it.
+                  Generated here, kept in this browser. No extension and no
+                  faucet, because StudioNet is gasless. Best way to try it.
                 </span>
                 <span className="sticker sticker--acid">Recommended</span>
               </button>

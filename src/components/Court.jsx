@@ -50,7 +50,7 @@ export default function Court({ claims, loading, onRefresh }) {
               <>
                 <strong>{open}</strong> claim{open === 1 ? "" : "s"} waiting.
                 Pushing one through costs nothing on StudioNet and takes about a
-                minute — the contract fetches the real diff, then validators
+                minute. The contract fetches the real diff, then validators
                 argue it out.
               </>
             ) : (
@@ -194,11 +194,11 @@ function ClaimCard({ claim, onRefresh }) {
 
           <div className="claim__cite">
             <p className="claim__citeLabel">Clause applied</p>
-            <p className="claim__citeBody">{claim.clause || "—"}</p>
+            <p className="claim__citeBody">{claim.clause || "not recorded"}</p>
           </div>
           <div className="claim__cite">
             <p className="claim__citeLabel">Change relied on</p>
-            <p className="claim__citeBody mono">{claim.change || "—"}</p>
+            <p className="claim__citeBody mono">{claim.change || "none found"}</p>
           </div>
 
           <button

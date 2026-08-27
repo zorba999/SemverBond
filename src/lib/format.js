@@ -1,5 +1,5 @@
 export const shortAddress = (a) =>
-  a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "—";
+  a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "unknown";
 
 export const TIER_META = {
   none: { label: "No breach", color: "var(--ok)", sticker: "sticker--mint" },
@@ -42,6 +42,6 @@ export function trustColor(score) {
 
 export const STAGE_COPY = {
   signing: "Signing locally…",
-  submitted: "Submitted — validators are picking it up",
+  submitted: "Submitted, validators are picking it up",
   finalized: "Finalized on GenLayer",
 };

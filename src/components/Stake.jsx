@@ -41,8 +41,8 @@ export default function Stake({ packages, preselect, onDone }) {
           </h2>
           <p className="stake__lede">
             StudioNet is gasless, so a burner wallet is enough. Bonds here are
-            accounted inside the contract rather than moved as native value —
-            the economics are real, the tokens are testnet.
+            accounted inside the contract rather than moved as native value.
+            The economics are real, the tokens are testnet.
           </p>
 
           <div className="stake__tabs">
@@ -168,7 +168,7 @@ function ClaimForm({ packages, preselect, onDone }) {
     >
       <p className="form__lede">
         Name two release refs and say what stopped working. Your stake is
-        returned with a payout if the network upholds you — and forfeited into
+        returned with a payout if the network upholds you, and forfeited into
         the maintainer&rsquo;s bond if it does not.
       </p>
 
@@ -204,7 +204,7 @@ function ClaimForm({ packages, preselect, onDone }) {
         </div>
       </div>
       <p className="form__hint">
-        These must be real git tags — the contract fetches the actual compare
+        These must be real git tags. The contract fetches the actual compare
         between them from GitHub.
       </p>
 
@@ -276,7 +276,7 @@ function RegisterForm({ onDone }) {
     >
       <p className="form__lede">
         Write the rule you want to be held to. The network scores how
-        enforceable it is before it protects anything — a policy that exempts
+        enforceable it is before it protects anything. A policy that exempts
         you from everything scores near zero, and the badge is worth nothing.
       </p>
 

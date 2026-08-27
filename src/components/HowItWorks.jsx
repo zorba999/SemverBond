@@ -6,7 +6,7 @@ const STEPS = [
     n: "01",
     color: "var(--violet)",
     title: "Write the law",
-    body: "The maintainer publishes an API policy in plain language: what counts as public, what is explicitly excluded, how long a deprecation must run. Not a standard imposed on them — their own words.",
+    body: "The maintainer publishes an API policy in plain language: what counts as public, what is explicitly excluded, how long a deprecation must run. Not a standard imposed on them, but their own words.",
     tag: "on-chain, versioned",
   },
   {
@@ -27,7 +27,7 @@ const STEPS = [
     n: "04",
     color: "var(--mint)",
     title: "Evidence gets pinned",
-    body: "The contract fetches the GitHub compare between those two refs and canonicalises it — ranking source files above CI noise, then truncating. Every validator must land on byte-identical evidence.",
+    body: "The contract fetches the GitHub compare between those two refs and canonicalises it, ranking source files above CI noise before truncating. Every validator must land on byte-identical evidence.",
     tag: "gl.eq_principle.strict_eq",
   },
   {
@@ -88,7 +88,7 @@ export default function HowItWorks() {
           <p className="eyebrow">Why this needs GenLayer</p>
           <p className="how__asideBody">
             A diffing tool can list what changed. It cannot tell you whether{" "}
-            <em>this maintainer&rsquo;s own written rule</em> was broken — that
+            <em>this maintainer&rsquo;s own written rule</em> was broken. That
             is a reading of a sentence, applied to code. And whoever performs
             that reading must not be one of the two parties, or the verdict is
             worth nothing.
@@ -99,7 +99,7 @@ export default function HowItWorks() {
               &ldquo;anything under internal/ is not public unless it appears in
               the docs&rdquo;
             </span>{" "}
-            is executable — read by validators who have no stake in the outcome,
+            is executable, read by validators who have no stake in the outcome,
             with an appeal path if they get it wrong.
           </p>
         </aside>

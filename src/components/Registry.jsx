@@ -43,7 +43,7 @@ export default function Registry({ packages, loading, onInspect }) {
           </div>
           <p className="registry__sub">
             Three real packages. Three real disputed releases. What differs is
-            the policy each maintainer wrote — and that is what moves the
+            the policy each maintainer wrote, and that is what moves the
             verdict.
           </p>
         </div>

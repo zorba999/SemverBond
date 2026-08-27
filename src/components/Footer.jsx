@@ -49,7 +49,7 @@ export default function Footer() {
 
       <p className="foot__note">
         Testnet demo. Bonds are accounted inside the contract, not moved as
-        native value — StudioNet is gasless.
+        native value, because StudioNet is gasless.
       </p>
     </footer>
   );
