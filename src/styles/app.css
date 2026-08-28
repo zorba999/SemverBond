@@ -1105,3 +1105,14 @@
   padding: 1.5rem;
   box-shadow: var(--shadow-sm);
 }
+
+/* Pinned-inputs stamp on a claim: the commits and policy version the
+   verdict was actually bound to, as opposed to the mutable tag labels. */
+.claim__pinned {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  opacity: 0.85;
+}

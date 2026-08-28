@@ -1,9 +1,21 @@
 /**
  * Shared plumbing for the deploy / seed / adjudicate scripts.
  */
+import { setDefaultResultOrder } from "node:dns";
 import { readFileSync } from "node:fs";
+import { setDefaultAutoSelectFamily } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// The RPC is behind Cloudflare, which advertises AAAA records. On a host
+// with no working IPv6 route, every request burns itself on connect
+// timeouts while curl on the same box succeeds.
+//
+// Two settings are needed, not one. Result order alone is not enough:
+// happy-eyeballs dials both families in parallel regardless of DNS order,
+// so the dead IPv6 route still gets attempted and still stalls.
+setDefaultResultOrder("ipv4first");
+setDefaultAutoSelectFamily(false);
 
 import "dotenv/config";
 import { createClient, createAccount } from "genlayer-js";

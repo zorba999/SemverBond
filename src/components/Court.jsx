@@ -157,6 +157,16 @@ function ClaimCard({ claim, onRefresh }) {
             <p className="claim__refs mono">
               {claim.base_ref} <span aria-hidden="true">→</span>{" "}
               {claim.head_ref}
+              {claim.base_sha && (
+                <span
+                  className="claim__pinned mono"
+                  title={`Tags move, commits do not. This claim was pinned at filing time to ${claim.base_sha}...${claim.head_sha} and judged against policy v${claim.policy_version_at_filing}.`}
+                >
+                  pinned {claim.base_sha.slice(0, 7)}…{claim.head_sha.slice(0, 7)}
+                  {" · policy v"}
+                  {claim.policy_version_at_filing}
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -182,7 +192,7 @@ function ClaimCard({ claim, onRefresh }) {
               value={`${claim.files_seen} files · ${claim.commits_seen} commits`}
             />
             <Cell
-              label="Payout"
+              label="Payout (bookkeeping)"
               value={`${fromAtto(claim.payout_atto)} GEN`}
               accent={
                 Number(fromAtto(claim.payout_atto)) > 0

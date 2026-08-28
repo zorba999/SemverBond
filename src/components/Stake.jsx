@@ -41,8 +41,9 @@ export default function Stake({ packages, preselect, onDone }) {
           </h2>
           <p className="stake__lede">
             StudioNet is gasless, so a burner wallet is enough. Bonds here are
-            accounted inside the contract rather than moved as native value.
-            The economics are real, the tokens are testnet.
+            demonstration accounting: numbers kept inside the contract, not
+            value it holds. Nothing is escrowed and nothing can be redeemed.
+            What is real is the adjudication that moves them.
           </p>
 
           <div className="stake__tabs">

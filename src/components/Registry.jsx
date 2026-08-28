@@ -89,6 +89,16 @@ function PackageCard({ pkg, onInspect }) {
         <div className="pkg__id">
           <span className="pkg__eco mono">{pkg.ecosystem}</span>
           <h3 className="pkg__name">{pkg.name}</h3>
+          <span
+            className={`sticker ${pkg.verified ? "sticker--mint" : "sticker--ink"}`}
+            title={
+              pkg.verified
+                ? pkg.control_proof
+                : "Owner-seeded showcase entry. Control of this package was not proven."
+            }
+          >
+            {pkg.verified ? "control proven" : "unverified showcase"}
+          </span>
         </div>
         <div
           className="pkg__trust"
@@ -132,7 +142,10 @@ function PackageCard({ pkg, onInspect }) {
       </div>
 
       <dl className="pkg__facts">
-        <Fact label="Bond" value={`${fromAtto(pkg.bond_atto)} GEN`} />
+        <Fact
+          label="Bond (bookkeeping)"
+          value={`${fromAtto(pkg.bond_atto)} GEN`}
+        />
         <Fact
           label="Slashed"
           value={`${fromAtto(pkg.slashed_atto)} GEN`}

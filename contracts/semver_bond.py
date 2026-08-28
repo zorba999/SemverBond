@@ -128,6 +128,8 @@ ACCOUNTING_MODEL = "demonstration"
 # truncation itself stays deterministic across validators.
 MAX_FILES = 30
 MAX_PATCH_CHARS = 900
+# Files the allegation named by hand get a wider window.
+MAX_PATCH_FOCUS = 2600
 MAX_COMMITS = 20
 MAX_COMMIT_CHARS = 160
 
@@ -282,13 +284,69 @@ def _clean_repo(repo: str) -> str:
     return "".join(out)
 
 
-def _relevance(filename: str) -> int:
+def _hints(breakage: str) -> tuple:
+    """
+    Pull the identifiers the claimant actually named out of their report.
+
+    A court looks at the exhibit the plaintiff points to. The allegation
+    names things like `cert_verify` or `HTTPAdapter`, and those names are
+    the cheapest possible signal for which file and which hunk decide the
+    case.
+
+    Only identifier-shaped tokens count. Ordinary prose words ("because",
+    "every", "fails") match almost every hunk in a diff and would drown the
+    signal, so a token has to look like code: an underscore, an interior
+    capital, or a dot. Case is read before folding, which is the only reason
+    `HTTPAdapter` can be told apart from a normal word.
+
+    This is safe to feed into evidence selection: the breakage text is
+    stored on-chain and identical for every validator, so selection stays
+    deterministic and strict equality still holds. It lets the claimant
+    point, never decide - the judge still rules, and can only promote
+    material that is already in the diff.
+    """
+    words = []
+    token = []
+    for ch in breakage + " ":
+        if ch.isalnum() or ch in "_.":
+            token.append(ch)
+            continue
+        word = "".join(token).strip(".")
+        token = []
+        if len(word) >= 4:
+            words.append(word)
+
+    strong = set()
+    for word in words:
+        looks_like_code = (
+            "_" in word
+            or "." in word
+            or any(c.isupper() for c in word[1:])
+        )
+        if looks_like_code and not word.replace(".", "").isdigit():
+            strong.add(word.lower())
+
+    if not strong:
+        # Nothing identifier-shaped was named. Fall back to the longest
+        # plain words so selection still has something to work with.
+        strong = {w.lower() for w in words if len(w) >= 7}
+
+    # Sorted and capped: a total order keeps every validator identical.
+    return tuple(sorted(strong)[:24])
+
+
+def _relevance(filename: str, hints: tuple = ()) -> int:
     """
     Rank a changed file by how likely it is to carry an API break.
     Lower is more relevant. Deterministic: no clocks, no randomness.
     """
     name = filename.lower()
     base = name.rsplit("/", 1)[-1]
+
+    # A file the allegation named by hand outranks every heuristic below.
+    stem = base.rsplit(".", 1)[0]
+    if stem and any(stem == h or stem in h or h in stem for h in hints):
+        return -1
 
     if base in _MANIFESTS:
         # Manifests carry engine ranges, exports maps and dependency bounds.
@@ -310,6 +368,71 @@ def _relevance(filename: str) -> int:
     if is_noise:
         return 6
     return 5
+
+
+def _select_patch(patch: str, hints: tuple, limit: int) -> str:
+    """
+    Keep the part of a file's diff that bears on the allegation.
+
+    Clipping a patch at its first N characters assumes the decisive change
+    is near the top of the file, which is rarely true: in the requests
+    v2.32.0 compare the whole dispute turns on a hunk far below the first
+    900 characters of adapters.py, so a head clip hid the only thing worth
+    reading and the judge correctly answered "none found" to a question it
+    had not actually been shown.
+
+    So split on hunk headers and prefer hunks that mention what the
+    claimant named, in file order, falling back to leading hunks when
+    nothing matches. Pure and total-ordered, so validators agree.
+    """
+    if len(patch) <= limit:
+        return patch
+
+    # Split on hunk boundaries, keeping each "@@" header with its body.
+    hunks = []
+    current = []
+    for line in patch.split("\n"):
+        if line.startswith("@@") and current:
+            hunks.append("\n".join(current))
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        hunks.append("\n".join(current))
+
+    if len(hunks) <= 1:
+        return _clip(patch, limit)
+
+    # Score by how many DISTINCT named identifiers a hunk mentions, not by
+    # whether it mentions any. Filling greedily in file order let one large
+    # early hunk swallow the whole budget and push out the small hunk that
+    # actually rewrote the method under dispute.
+    scored = []
+    for index, hunk in enumerate(hunks):
+        low = hunk.lower()
+        hits = sum(1 for h in hints if h in low)
+        scored.append((-hits, index, hunk))
+    scored.sort()
+
+    # Densest first, then file order, but re-sorted into file order at the
+    # end so the judge reads a diff that still runs top to bottom.
+    chosen = []
+    used = 0
+    for _, index, hunk in scored:
+        if used + len(hunk) > limit:
+            continue
+        chosen.append((index, hunk))
+        used += len(hunk)
+
+    if not chosen:
+        return _clip(patch, limit)
+
+    chosen.sort()
+    omitted = len(hunks) - len(chosen)
+    body = "\n".join(hunk for _, hunk in chosen)
+    if omitted > 0:
+        body += f"\n... {omitted} further hunk(s) in this file omitted"
+    return body
 
 
 def _clip(text: str, limit: int) -> str:
@@ -829,7 +952,7 @@ class SemverBond(gl.Contract):
         head = str(claim.head_sha)
         breakage = str(claim.breakage)
 
-        evidence = self._fetch_compare(repo, base, head)
+        evidence = self._fetch_compare(repo, base, head, _hints(breakage))
         summary = json.loads(evidence)
 
         verdict = self._judge(policy, breakage, evidence)
@@ -1084,7 +1207,9 @@ class SemverBond(gl.Contract):
 
         return gl.eq_principle.strict_eq(fetch)
 
-    def _fetch_compare(self, repo: str, base: str, head: str) -> str:
+    def _fetch_compare(
+        self, repo: str, base: str, head: str, hints: tuple = ()
+    ) -> str:
         """
         Deterministic evidence. Every validator fetches the same immutable
         compare between two fixed refs and canonicalizes it identically, so
@@ -1128,16 +1253,22 @@ class SemverBond(gl.Contract):
             ranked = []
             for entry in raw_files:
                 name = str(entry.get("filename", ""))
+                rank = _relevance(name, hints)
+                # A file the claimant named gets a bigger reading budget:
+                # that is where the decisive hunk is most likely to be.
+                budget = MAX_PATCH_FOCUS if rank < 0 else MAX_PATCH_CHARS
                 ranked.append(
                     (
-                        _relevance(name),
+                        rank,
                         name,
                         {
                             "filename": name,
                             "status": str(entry.get("status", "")),
                             "additions": int(entry.get("additions", 0)),
                             "deletions": int(entry.get("deletions", 0)),
-                            "patch": _clip(entry.get("patch") or "", MAX_PATCH_CHARS),
+                            "patch": _select_patch(
+                                entry.get("patch") or "", hints, budget
+                            ),
                         },
                     )
                 )

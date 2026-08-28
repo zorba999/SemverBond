@@ -8,7 +8,7 @@ read the policy, fetch the real diff, and decide, with money and reputation on
 the line either way.
 
 Live on **GenLayer StudioNet** · contract
-[`0x804426Ce2d524584Be5128E625EA96059344559D`](https://studio.genlayer.com)
+[`0x4e5497B536Dd41c3Df7883595ce42d0f29E70077`](https://explorer-studio.genlayer.com/address/0x4e5497B536Dd41c3Df7883595ce42d0f29E70077)
 
 ---
 
@@ -31,35 +31,86 @@ outcome, with an appeal path if they get it wrong.
 
 ---
 
-## The result, from the seeded demo
+## What a claim is bound to
 
-Three real packages, three real historically disputed releases. The diffs are all
-genuine. **What differs is the policy each maintainer wrote**, and that is what
-moves the verdict.
+A verdict only means something if what it judged cannot move afterwards, so
+every claim pins its own inputs the moment it is filed:
 
-| Package | Policy strength | Claim | Verdict |
-|---|---|---|---|
-| `pypi:requests` | **82**, precise | `v2.31.0 → v2.32.0`, custom `HTTPAdapter` broke | **UPHELD · major**, 100 GEN slashed |
-| `crates:serde` | **82**, precise | `v1.0.170 → v1.0.171`, precompiled binary | **REJECTED**, policy governs API surface only |
-| `npm:express` | **8**, self-exempting | `4.18.2 → 4.19.0`, redirect handling changed | **REJECTED**, policy permits it |
+- **Commit SHAs, not tags.** Both refs are resolved through the GitHub API at
+  filing time and the compare is fetched by SHA. A git tag is a movable
+  pointer; a maintainer who could force-move `v1.5.0` could otherwise rewrite
+  the evidence under a pending claim.
+- **A policy snapshot.** The policy text and its version are copied into the
+  claim. `adjudicate` reads the claim, never live package state, so editing a
+  policy afterwards cannot reach a claim already filed.
 
-The Express case is the whole thesis. Validators **did** find the behavioural
-change in `lib/response.js`, and still ruled no breach, because that policy
-reserves the right to change anything. The maintainer is protected from claims
-and their badge is worth **8/100**. You cannot write your way out of the system.
-You can only choose which side of it to be worthless on.
+Both are visible on every claim in the UI and in `get_claim`.
 
-The `requests` verdict cites the exact file, `src/requests/adapters.py`, and the
-exact clause it applied.
+## Identity
 
----
+`register_package` proves control of both halves of the identity before it
+stores anything:
+
+| Half | Proof |
+|---|---|
+| Repository | A `.semverbond` file in the default branch names the registrant's address. Only someone who can commit there can put it there. |
+| Package name | The ecosystem registry's metadata for that name points back at the same repository. |
+
+Chaining the two gives: *the registry says `npm:foo` lives at `owner/repo`,
+and this address controls `owner/repo`, therefore this address controls
+`npm:foo`*. `github:` packages are repository-native, so the repo proof is
+the whole identity.
+
+Both fetches run under `strict_eq`, so every validator reads the same file.
+
+## The seeded showcase
+
+Nobody deploying this contract controls `psf/requests`, so the three upstream
+packages are seeded through an owner-only `register_demo_package` that stamps
+them **unverified** and labels them that way everywhere they appear. Their
+diffs are real; the claim of maintainer identity is the staged part.
+
+`github:SemverBond` is this repository, registered through the real
+`register_package` path. Its `control_proof` on chain reads:
+
+```
+.semverbond in zorba999/SemverBond@HEAD names 0x4e00eda6...02753b9f
+```
+
+| Package | Identity | Policy strength | Claim | Verdict |
+|---|---|---|---|---|
+| `pypi:requests` | unverified | **78** | `v2.31.0 → v2.32.0`, custom `HTTPAdapter` broke | REJECTED, 76% |
+| `crates:serde` | unverified | **82** | `v1.0.170 → v1.0.171`, precompiled binary | REJECTED, 100% |
+| `npm:express` | unverified | **8** | `4.18.2 → 4.19.0`, redirect handling changed | REJECTED, 97% |
+| `github:SemverBond` | **control proven** | **86** | none filed | n/a |
+
+All three currently reject, and the reasons are the interesting part.
+
+**Express is the thesis.** Validators *did* find the behavioural change in
+`lib/response.js` and still ruled no breach, because that policy reserves the
+right to change any behaviour in any release. The maintainer is protected
+from claims and their badge is worth **8/100**. You cannot write your way out
+of the system; you can only choose which side of it to be worthless on.
+
+**Requests is the guardrail.** The evidence does contain the hunk that
+rewrites `cert_verify`, and the verdict still says no breach, because that
+policy protects *documented signatures* and the signature did not change,
+only the behaviour behind it. That is a defensible reading of the policy as
+written, and it is a good illustration of why the policy is the thing that
+decides.
+
+An earlier revision of this README advertised this claim as upheld with a
+100 GEN slash. That was one sampling of a non-deterministic judge and it did
+not reproduce; the table above is what the deployed contract actually
+returns. The slashing path is implemented and unit-reachable but is not
+currently exercised by the seeded data.
 
 ## Architecture
 
 ```
 contracts/semver_bond.py     the intelligent contract (Python / GenVM)
 scripts/deploy.mjs           deploy to StudioNet
-scripts/seed.mjs             register 3 packages, file 3 claims
+scripts/seed.mjs             register 4 packages, file 3 claims
 scripts/adjudicate.mjs       push claims through consensus
 src/wallet/                  the wallet adapter (burner + MetaMask)
 src/lib/contract.js          typed binding over the contract ABI
@@ -77,21 +128,45 @@ Fetch the GitHub compare between two immutable refs and canonicalise it. Every
 validator must produce byte-identical evidence or there is nothing to argue
 about.
 
-The subtle part is **which** files survive truncation. A release compare is
-mostly noise, and naive alphabetical truncation keeps `.github/` and `docs/`
-while discarding the source that decides the case. Files are ranked by relevance
-(entry points, then source, manifests, tests, noise) *before* truncation, and the
-evidence reports how many source files were dropped so the judge cannot read
-silence as proof of absence.
+The subtle part is **what survives truncation**, and it bites at two levels.
+
+*Which files.* A release compare is mostly noise, and naive alphabetical
+truncation keeps `.github/` and `docs/` while discarding the source that
+decides the case. Files are ranked by relevance (entry points, then source,
+manifests, tests, noise) before truncation, and the evidence reports how many
+source files were dropped so the judge cannot read silence as proof of
+absence.
+
+*Which hunks.* Clipping a file's patch at its first 900 characters assumes
+the decisive change sits near the top, which is rarely true: in the requests
+compare the whole dispute turns on a hunk far below that cut, so a head clip
+hid the only thing worth reading and the judge answered "none found" to a
+question it had never been shown. Patches are now split on hunk boundaries
+and scored by how many of the identifiers the claimant *named* they mention,
+densest first, then reassembled in file order.
+
+Identifier extraction only accepts code-shaped tokens (an underscore, an
+interior capital, a dot), because ordinary prose words like "because" or
+"every" match nearly every hunk and drown the signal. The claimant gets to
+point at an exhibit; they never get to decide, and they can only promote
+material already in the diff. The breakage text is on-chain and identical
+for every validator, so selection stays deterministic and strict equality
+still holds.
 
 **Stage B, judgment (`gl.vm.run_nondet_unsafe`)**
 Each validator forms its **own** verdict and compares decision fields:
 
-- breach versus no-breach admits **no** tolerance, because it is the field that
-  moves money
-- severity may drift **one** tier, never two
+- breach versus no-breach admits **no** tolerance
+- **the tier must match exactly.** It is not a label, it is the payout:
+  `TIER_PAYOUT_BPS` turns it straight into a fraction of the bond, and major
+  versus severe is a 30% difference. Tolerating one tier of drift would
+  settle a payout no quorum ever agreed to.
 - confidence may differ by 40
 - a breach verdict must cite a concrete change, or it is rejected
+
+Because the tier now has to carry consensus exactly, the severity ladder in
+the prompt is first-match-wins rather than a vibe: independent judges have to
+be able to land on the same rung.
 
 No validator ever rubber-stamps the leader's answer.
 
@@ -124,7 +199,7 @@ npm run deploy      # deploy, writes src/lib/deployment.json
 ```
 
 ```bash
-npm run seed        # register 3 packages + file 3 claims
+npm run seed        # register 4 packages + file 3 claims
 ```
 
 ```bash
@@ -182,10 +257,13 @@ anyone connects.
 
 ## Known limits
 
-- **Bonds are an internal ledger.** StudioNet is gasless and accounts hold no
-  GEN, so bonds and payouts are accounted in atto-units inside the contract
-  rather than moved as native value. The economics are real, the tokens are
-  testnet.
+- **Bonds are demonstration accounting, not value.** StudioNet is gasless and
+  accounts hold no GEN, so there is nothing to escrow. Bonds, stakes, slashes
+  and payouts are atto-denominated bookkeeping that models what a
+  value-backed deployment would do, `withdraw` transfers nothing, and every
+  view returning a monetary figure also returns `accounting: "demonstration"`
+  so no consumer can mistake these for funds. This is a deliberate labelling
+  choice rather than a claim of economic accountability.
 - **GitHub rate limits.** The contract calls the unauthenticated GitHub API, so
   every validator consumes quota. A 403 or 429 is classified `[TRANSIENT]`,
   which makes validators agree they were rate-limited rather than disagree on a
