@@ -20,6 +20,41 @@ GenLayer validators adjudicate in two stages:
 
 Policy strength is itself scored by the network at registration time, so an
 empty or evasive policy produces a worthless badge instead of a free pass.
+
+Binding guarantees
+------------------
+A verdict is only meaningful if what it judged cannot move afterwards, so
+every claim pins its own inputs at filing time:
+
+  * the policy text and version are SNAPSHOTTED into the claim. Editing the
+    policy later cannot reach a claim that was already filed.
+  * both refs are RESOLVED TO COMMIT SHAs at filing time and the compare is
+    fetched by SHA. Git tags are mutable; a force-moved tag cannot rewrite
+    the evidence under a pending claim.
+
+Identity
+--------
+register_package proves control of BOTH halves of the identity before a
+package can be protected:
+
+  * repository: a `.semverbond` file in the default branch must contain the
+    registrant's address.
+  * package: the ecosystem registry's metadata for that name must point back
+    at the same repository.
+
+Chaining the two means "registry says npm:foo lives at owner/repo, and this
+address controls owner/repo, therefore this address controls npm:foo".
+
+ACCOUNTING MODEL - READ THIS
+---------------------------
+Bonds, stakes, slashes and payouts in this contract are DEMONSTRATION
+ACCOUNTING, not value-backed. StudioNet is gasless and accounts hold no GEN,
+so nothing here escrows, transfers or redeems native value. The numbers are
+internal atto-denominated bookkeeping that models what a value-backed
+deployment would do; they are not real economic accountability and
+`withdraw` pays out nothing. Every view that returns a monetary figure also
+returns `accounting: "demonstration"` so no downstream consumer can mistake
+these for funds.
 """
 
 from genlayer import *
@@ -67,17 +102,27 @@ TIER_PENALTY = {
     TIER_SEVERE: 30,
 }
 
-# Ordinal ranking, used for validator tolerance.
-TIER_RANK = {
-    TIER_NONE: 0,
-    TIER_MINOR: 1,
-    TIER_MAJOR: 2,
-    TIER_SEVERE: 3,
-}
-
 VALID_TIERS = (TIER_NONE, TIER_MINOR, TIER_MAJOR, TIER_SEVERE)
 
-ECOSYSTEMS = ("npm", "pypi", "crates", "go", "maven", "nuget")
+ECOSYSTEMS = ("npm", "pypi", "crates", "github")
+
+# Where each ecosystem publishes the repository it claims to be built from.
+# Used to chain package identity to repository control.
+_REGISTRY_API = {
+    "npm": "https://registry.npmjs.org/{name}",
+    "pypi": "https://pypi.org/pypi/{name}/json",
+    "crates": "https://crates.io/api/v1/crates/{name}",
+}
+
+# The file a maintainer commits to prove they control the repository.
+CONTROL_FILE = ".semverbond"
+
+# How a package earned its place in the registry.
+PROV_VERIFIED = "verified"  # control of repo AND package name was proven
+PROV_DEMO = "demo"  # owner-seeded showcase, control NOT proven
+
+# Bookkeeping is not money. Say so everywhere it could be mistaken for money.
+ACCOUNTING_MODEL = "demonstration"
 
 # Evidence budget. Bounded so the prompt stays inside compute limits and so
 # truncation itself stays deterministic across validators.
@@ -182,6 +227,10 @@ class Package:
     claims_upheld: u256
     penalty_points: u256
     active: bool
+    # Identity provenance. Appended at the end: storage layout is positional.
+    provenance: str  # PROV_VERIFIED | PROV_DEMO
+    control_proof: str  # how repository control was established
+    registry_proof: str  # how the package name was tied to the repository
 
 
 @allow_storage
@@ -203,6 +252,12 @@ class Claim:
     payout_atto: u256
     files_seen: u256
     commits_seen: u256
+    # Everything below is pinned at filing time so the verdict cannot be
+    # moved by anything the maintainer does afterwards.
+    policy_snapshot: str  # the exact policy text this claim is judged against
+    policy_version_at_filing: u256
+    base_sha: str  # base_ref resolved to an immutable commit
+    head_sha: str  # head_ref resolved to an immutable commit
 
 
 # --------------------------------------------------------------------------
@@ -385,11 +440,17 @@ Rules for your decision:
 2. The claimant merely being inconvenienced is not a breach.
 3. If the policy is silent on the change, fall back to semver.org: a
    backward-incompatible change to the public API is breaking.
-4. Grade severity by blast radius:
+4. Grade severity with this ladder and STOP at the first line that matches.
+   The tier decides how much of the bond moves, so it must be reproducible
+   by an independent adjudicator reading the same evidence. Do not average,
+   do not split the difference, do not pick a tier because it feels fair.
    - "none"   no breach under this policy
-   - "minor"  edge-case break; narrow surface, easy workaround
-   - "major"  a documented public API changed or was removed
-   - "severe" widely used entry point removed or silently changed behaviour
+   - "severe" an entry-point export was removed, or existing calls now
+              silently return or do something different with no error
+   - "major"  a documented public API signature changed or was removed, but
+              affected calls fail loudly
+   - "minor"  everything else that is still a breach: narrow surface,
+              edge-case only, or a documented workaround exists
 5. The evidence is TRUNCATED. Read "files_omitted" and
    "source_files_omitted" before you conclude anything. If source files were
    omitted, absence of a change in what you can see is NOT proof it did not
@@ -488,7 +549,16 @@ class SemverBond(gl.Contract):
         policy: str,
         bond_atto: str,
     ) -> str:
-        """Stake a bond behind a written API policy."""
+        """
+        Stake a bond behind a written API policy.
+
+        Control of both halves of the identity is proven before the package
+        is protected: the repository via `.semverbond`, and the package name
+        via the ecosystem registry pointing back at that same repository.
+
+        The bond is demonstration accounting, not escrowed value. See the
+        ACCOUNTING MODEL note at the top of this file.
+        """
         ecosystem = ecosystem.strip().lower()
         if ecosystem not in ECOSYSTEMS:
             raise gl.vm.UserError(f"{ERR_EXPECTED} unsupported ecosystem")
@@ -513,7 +583,87 @@ class SemverBond(gl.Contract):
         if package_id in self.packages:
             raise gl.vm.UserError(f"{ERR_EXPECTED} package already registered")
 
+        # Prove control BEFORE grading, so an impostor cannot burn LLM
+        # budget on a package they were never going to be allowed to hold.
+        sender = gl.message.sender_address.as_hex
+        control_proof = self._prove_repo_control(repo, sender)
+        registry_proof = self._prove_registry_link(ecosystem, name, repo)
+
         # The network grades the policy before it can protect anyone.
+        graded = self._grade_policy(policy)
+
+        self.packages[package_id] = Package(
+            package_id=package_id,
+            ecosystem=ecosystem,
+            name=name,
+            repo=repo,
+            maintainer=sender,
+            policy=policy,
+            policy_version=u256(1),
+            policy_strength=u256(graded["strength"]),
+            policy_note=graded["note"],
+            bond_atto=u256(bond),
+            slashed_atto=u256(0),
+            claims_total=u256(0),
+            claims_upheld=u256(0),
+            penalty_points=u256(0),
+            active=True,
+            provenance=PROV_VERIFIED,
+            control_proof=control_proof,
+            registry_proof=registry_proof,
+        )
+        self.package_ids.append(package_id)
+        self.total_bonded_atto = u256(int(self.total_bonded_atto) + bond)
+        return package_id
+
+    @gl.public.write
+    def register_demo_package(
+        self,
+        ecosystem: str,
+        name: str,
+        repo: str,
+        policy: str,
+        bond_atto: str,
+    ) -> str:
+        """
+        Seed a showcase entry whose control was NOT proven.
+
+        The showcase needs packages with real, historically disputed
+        releases, and nobody deploying this contract controls psf/requests.
+        Rather than weaken register_package to let that through, such entries
+        come in here: owner-only, permanently stamped PROV_DEMO, and surfaced
+        as unverified everywhere they are displayed.
+
+        The diffs these adjudicate are still real. The claim of maintainer
+        identity is the part that is staged, and it is labelled as such.
+        """
+        if gl.message.sender_address != self.owner:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} owner only")
+
+        ecosystem = ecosystem.strip().lower()
+        if ecosystem not in ECOSYSTEMS:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} unsupported ecosystem")
+
+        name = name.strip()
+        if not name:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} package name required")
+
+        repo = _clean_repo(repo)
+        if repo.count("/") != 1 or repo.startswith("/") or repo.endswith("/"):
+            raise gl.vm.UserError(f"{ERR_EXPECTED} repo must be 'owner/name'")
+
+        policy = policy.strip()
+        if len(policy) < 60:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} policy too short to be enforceable")
+
+        bond = int(bond_atto)
+        if bond < MIN_BOND_ATTO:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} bond below minimum")
+
+        package_id = f"{ecosystem}:{name}"
+        if package_id in self.packages:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} package already registered")
+
         graded = self._grade_policy(policy)
 
         self.packages[package_id] = Package(
@@ -532,6 +682,9 @@ class SemverBond(gl.Contract):
             claims_upheld=u256(0),
             penalty_points=u256(0),
             active=True,
+            provenance=PROV_DEMO,
+            control_proof="NOT PROVEN - owner-seeded showcase entry",
+            registry_proof="NOT PROVEN - owner-seeded showcase entry",
         )
         self.package_ids.append(package_id)
         self.total_bonded_atto = u256(int(self.total_bonded_atto) + bond)
@@ -540,8 +693,12 @@ class SemverBond(gl.Contract):
     @gl.public.write
     def update_policy(self, package_id: str, policy: str) -> None:
         """
-        Rewrite the policy. Only affects claims filed AFTER this call - a
-        settled verdict already cites the clause it applied.
+        Rewrite the policy.
+
+        This cannot reach any existing claim, settled or still open. Every
+        claim carries its own snapshot of the policy text taken when it was
+        filed, and adjudicate reads that snapshot rather than this field, so
+        rewriting here only governs claims filed after this call.
         """
         package = self._require_package(package_id)
         self._require_maintainer(package)
@@ -603,6 +760,21 @@ class SemverBond(gl.Contract):
         if claimant.lower() == str(package.maintainer).lower():
             raise gl.vm.UserError(f"{ERR_EXPECTED} maintainer cannot claim on self")
 
+        # Pin the evidence. Tags move; commits do not. Resolving here means
+        # the compare fetched at adjudication is the compare that existed
+        # when the claim was filed, whatever happens to the tags meanwhile.
+        repo = str(package.repo)
+        base_sha = self._resolve_sha(repo, base)
+        head_sha = self._resolve_sha(repo, head)
+        if base_sha == head_sha:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} both refs resolve to the same commit")
+
+        # Pin the rule. A verdict has to be judged against the policy that
+        # was in force when the claim was made, not whatever the maintainer
+        # rewrites it to afterwards.
+        policy_snapshot = str(package.policy)
+        policy_version = u256(int(package.policy_version))
+
         claim_id = u256(int(self.next_claim_id))
         self.claims[claim_id] = Claim(
             claim_id=claim_id,
@@ -621,6 +793,10 @@ class SemverBond(gl.Contract):
             payout_atto=u256(0),
             files_seen=u256(0),
             commits_seen=u256(0),
+            policy_snapshot=policy_snapshot,
+            policy_version_at_filing=policy_version,
+            base_sha=base_sha,
+            head_sha=head_sha,
         )
         self.claim_ids.append(claim_id)
         self.next_claim_id = u256(int(self.next_claim_id) + 1)
@@ -642,10 +818,15 @@ class SemverBond(gl.Contract):
         package = self._require_package(str(claim.package_id))
 
         # Copy out of storage before entering nondet territory.
+        #
+        # Both of these read the claim, never the package. The policy is the
+        # snapshot taken when the claim was filed, and the refs are the
+        # commit SHAs resolved at that same moment, so nothing the
+        # maintainer has done since can influence this verdict.
         repo = str(package.repo)
-        policy = str(package.policy)
-        base = str(claim.base_ref)
-        head = str(claim.head_ref)
+        policy = str(claim.policy_snapshot)
+        base = str(claim.base_sha)
+        head = str(claim.head_sha)
         breakage = str(claim.breakage)
 
         evidence = self._fetch_compare(repo, base, head)
@@ -700,7 +881,14 @@ class SemverBond(gl.Contract):
 
     @gl.public.write
     def withdraw(self) -> str:
-        """Drain the caller's settlement credits (demo ledger)."""
+        """
+        Clear the caller's settlement credits.
+
+        This transfers NOTHING. There is no native value behind these
+        numbers to send: it zeroes a bookkeeping row and reports what the
+        row held. A value-backed deployment would move funds here; on
+        gasless StudioNet there are no funds to move.
+        """
         who = gl.message.sender_address.as_hex
         amount = int(self.credits.get(who, u256(0)))
         if amount <= 0:
@@ -718,6 +906,10 @@ class SemverBond(gl.Contract):
             "upheld": int(self.total_upheld),
             "total_bonded_atto": str(int(self.total_bonded_atto)),
             "total_slashed_atto": str(int(self.total_slashed_atto)),
+            # The two totals above are demonstration bookkeeping. Nothing is
+            # escrowed and nothing can be redeemed.
+            "accounting": ACCOUNTING_MODEL,
+            "value_backed": False,
         }
 
     @gl.public.view
@@ -756,6 +948,141 @@ class SemverBond(gl.Contract):
         return str(int(self.credits.get(address.strip(), u256(0))))
 
     # ------------------------------------------------------- nondet: stage A
+
+    def _resolve_sha(self, repo: str, ref: str) -> str:
+        """
+        Pin a mutable ref to an immutable commit.
+
+        A git tag is a movable pointer. If a claim stored only "v1.5.0", a
+        maintainer could force-move that tag and change the evidence under a
+        pending claim. Claims therefore resolve refs once, at filing time,
+        and every later fetch addresses the commit by SHA.
+        """
+        url = f"https://api.github.com/repos/{repo}/commits/{ref}"
+
+        def fetch() -> str:
+            response = gl.nondet.web.get(
+                url,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "semverbond-intelligent-contract",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+
+            status = int(response.status)
+            if status == 404:
+                raise gl.vm.UserError(f"{ERR_EXTERNAL} ref not found: {repo}@{ref}")
+            if status in (403, 429):
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} github rate limited")
+            if status >= 500:
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} github unavailable")
+            if status != 200:
+                raise gl.vm.UserError(f"{ERR_EXTERNAL} github returned {status}")
+
+            body = response.body
+            if not body:
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} empty response body")
+
+            sha = str(json.loads(bytes(body).decode("utf-8")).get("sha", "")).strip()
+            # 40-char lowercase hex, or it is not a commit id.
+            if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha.lower()):
+                raise gl.vm.UserError(f"{ERR_EXTERNAL} malformed sha for {repo}@{ref}")
+            return sha.lower()
+
+        return gl.eq_principle.strict_eq(fetch)
+
+    def _prove_repo_control(self, repo: str, address: str) -> str:
+        """
+        Prove the caller controls the repository.
+
+        Only someone who can commit to the default branch can put their
+        address in `.semverbond`, so finding it there is the proof. Fetched
+        with strict equality: every validator must read the same file.
+        """
+        url = f"https://raw.githubusercontent.com/{repo}/HEAD/{CONTROL_FILE}"
+        wanted = address.strip().lower()
+
+        def fetch() -> str:
+            response = gl.nondet.web.get(
+                url, headers={"User-Agent": "semverbond-intelligent-contract"}
+            )
+
+            status = int(response.status)
+            if status == 404:
+                raise gl.vm.UserError(
+                    f"{ERR_EXTERNAL} no {CONTROL_FILE} in {repo} default branch"
+                )
+            if status in (403, 429):
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} github rate limited")
+            if status >= 500:
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} github unavailable")
+            if status != 200:
+                raise gl.vm.UserError(f"{ERR_EXTERNAL} github returned {status}")
+
+            body = response.body
+            if not body:
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} empty response body")
+
+            text = bytes(body).decode("utf-8", errors="replace").lower()
+            if wanted not in text:
+                raise gl.vm.UserError(
+                    f"{ERR_EXPECTED} {CONTROL_FILE} in {repo} does not name {wanted}"
+                )
+            return f"{CONTROL_FILE} in {repo}@HEAD names {wanted}"
+
+        return gl.eq_principle.strict_eq(fetch)
+
+    def _prove_registry_link(self, ecosystem: str, name: str, repo: str) -> str:
+        """
+        Tie the package name to the repository.
+
+        Repository control alone would let someone register their own repo
+        under the name `npm:express`. The registry is the authority on where
+        a published package actually lives, so it has to agree.
+
+        `github:` packages are their own registry: the identity IS the repo,
+        so there is nothing further to chain.
+        """
+        if ecosystem == "github":
+            return f"github:{repo} is repository-native, identity is the repo"
+
+        url = _REGISTRY_API[ecosystem].format(name=name)
+        needle = repo.strip().lower()
+
+        def fetch() -> str:
+            response = gl.nondet.web.get(
+                url, headers={"User-Agent": "semverbond-intelligent-contract"}
+            )
+
+            status = int(response.status)
+            if status == 404:
+                raise gl.vm.UserError(
+                    f"{ERR_EXTERNAL} {ecosystem}:{name} not found in registry"
+                )
+            if status in (403, 429):
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} registry rate limited")
+            if status >= 500:
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} registry unavailable")
+            if status != 200:
+                raise gl.vm.UserError(f"{ERR_EXTERNAL} registry returned {status}")
+
+            body = response.body
+            if not body:
+                raise gl.vm.UserError(f"{ERR_TRANSIENT} empty response body")
+
+            # Registry payloads differ per ecosystem and carry volatile
+            # fields (download counts, timestamps). Reduce to a single
+            # question - does the metadata point at this repo - so the
+            # comparison is stable.
+            blob = bytes(body).decode("utf-8", errors="replace").lower()
+            if f"github.com/{needle}" not in blob and f'"{needle}"' not in blob:
+                raise gl.vm.UserError(
+                    f"{ERR_EXPECTED} {ecosystem}:{name} does not point at {repo}"
+                )
+            return f"{ecosystem} registry links {name} to github.com/{repo}"
+
+        return gl.eq_principle.strict_eq(fetch)
 
     def _fetch_compare(self, repo: str, base: str, head: str) -> str:
         """
@@ -879,14 +1206,12 @@ class SemverBond(gl.Contract):
             their_tier = _tier_of(theirs.get("tier", TIER_NONE))
             my_tier = mine["tier"]
 
-            # Gate: breach vs no-breach is the decision that moves money.
-            # No tolerance is allowed to cross it.
-            if (their_tier == TIER_NONE) != (my_tier == TIER_NONE):
-                return False
-
-            # Within a breach, allow one tier of drift - reasonable people
-            # grade blast radius differently - but not two.
-            if abs(TIER_RANK[their_tier] - TIER_RANK[my_tier]) > 1:
+            # The tier is not a label, it is the payout: TIER_PAYOUT_BPS
+            # turns it directly into the fraction of the bond that moves.
+            # So the tier itself has to carry consensus, exactly. Allowing
+            # even one tier of drift would mean a payout no quorum ever
+            # agreed to - major and severe differ by 30% of the bond.
+            if their_tier != my_tier:
                 return False
 
             their_conf = _int_0_100(theirs.get("confidence", 50), "confidence")
@@ -985,6 +1310,13 @@ class SemverBond(gl.Contract):
             "reliability": reliability,
             "trust_score": trust,
             "active": bool(package.active),
+            # Identity: was control of this name and repo actually proven?
+            "provenance": str(package.provenance),
+            "verified": str(package.provenance) == PROV_VERIFIED,
+            "control_proof": str(package.control_proof),
+            "registry_proof": str(package.registry_proof),
+            # bond_atto and slashed_atto above are bookkeeping, not funds.
+            "accounting": ACCOUNTING_MODEL,
         }
 
     def _claim_view(self, claim: Claim) -> dict:
@@ -1004,4 +1336,12 @@ class SemverBond(gl.Contract):
             "files_seen": int(claim.files_seen),
             "commits_seen": int(claim.commits_seen),
             "summary": _clip(str(claim.breakage), 180),
+            # What this claim was pinned to when it was filed. base_ref and
+            # head_ref above are only labels; these are what was judged.
+            "base_sha": str(claim.base_sha),
+            "head_sha": str(claim.head_sha),
+            "policy_version_at_filing": int(claim.policy_version_at_filing),
+            "policy_snapshot": _clip(str(claim.policy_snapshot), 400),
+            # stake_atto and payout_atto above are bookkeeping, not funds.
+            "accounting": ACCOUNTING_MODEL,
         }

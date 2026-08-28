@@ -1,0 +1,11 @@
+# SemverBond repository control proof
+#
+# The contract fetches this file from the default branch of the repository
+# being registered and requires it to name the registrant's address. Only
+# someone who can commit here can put an address in it, so finding the
+# address here is the proof of repository control.
+#
+# Verified on-chain by SemverBond._prove_repo_control via
+# gl.eq_principle.strict_eq, so every validator reads this same file.
+
+maintainer = 0x4e00Eda68DaC53c98f524CDcCfEb2DC502753B9f

@@ -18,11 +18,21 @@ import {
 
 const GEN = (n) => (BigInt(n) * 10n ** 18n).toString();
 
+// The three upstream packages below adjudicate real, historically disputed
+// releases, but nobody deploying this contract controls psf/requests. They
+// are seeded through register_demo_package, which stamps them PROV_DEMO and
+// surfaces them as unverified everywhere.
+//
+// The entry after them is the opposite: this repo, registered through the
+// real register_package path, which proves repository control by reading
+// .semverbond from the default branch. It carries a "verified" badge that
+// the other three cannot earn.
 const PACKAGES = [
   {
     ecosystem: "pypi",
     name: "requests",
     repo: "psf/requests",
+    demo: true,
     bond: GEN(500),
     policy: `Public API means every name exported from requests/__init__.py and documented at requests.readthedocs.io.
 
@@ -38,6 +48,7 @@ Removal requires a DeprecationWarning shipped in at least two prior minor releas
     ecosystem: "crates",
     name: "serde",
     repo: "serde-rs/serde",
+    demo: true,
     bond: GEN(300),
     policy: `Public API means the Rust items exported from the serde crate root and the attribute syntax accepted by serde_derive: Serialize, Deserialize, Serializer, Deserializer, and the documented container and field attributes.
 
@@ -51,12 +62,31 @@ Build-time behaviour, dependency graph, and the distribution format of the crate
     ecosystem: "npm",
     name: "express",
     repo: "expressjs/express",
+    demo: true,
     bond: GEN(250),
     policy: `Express is maintained on a best-effort basis by volunteers.
 
 The public API is whatever the maintainers consider public at the time of a given release. Users are expected to read the release notes before upgrading.
 
 We try our best not to break things, but we reserve the right to change any behaviour in any release if we believe it improves the framework or its security posture.`,
+  },
+  {
+    // Registered through the real path. The contract fetches .semverbond
+    // from this repo's default branch and requires it to name the
+    // registrant's address, so this entry proves control rather than
+    // asserting it.
+    ecosystem: "github",
+    name: "SemverBond",
+    repo: "zorba999/SemverBond",
+    demo: false,
+    bond: GEN(100),
+    policy: `Public API means the intelligent contract's @gl.public.write and @gl.public.view method names, their parameter order, and the key names of the dicts they return.
+
+Explicitly public: register_package, file_claim, adjudicate, get_package, get_claim, list_packages, list_claims, get_stats, and every key documented in the README as part of a view payload.
+
+Explicitly NOT public: any helper prefixed with an underscore, the exact wording of reasoning and policy_note strings, the prompt text sent to validators, and the relevance ranking weights used to order evidence.
+
+Adding a key to a returned dict is a minor release. Removing or renaming a key, or reordering a method's parameters, is a major release and requires a deprecation notice in the README shipped at least one release earlier.`,
   },
 ];
 
@@ -108,12 +138,16 @@ for (const pkg of PACKAGES) {
     console.log(`  · ${id} already registered, skipping`);
     continue;
   }
+  // Verified entries go through register_package, which proves control of
+  // the repo and the package name before anything is stored. Showcase
+  // entries go through the owner-only path and are stamped unverified.
+  const method = pkg.demo ? "register_demo_package" : "register_package";
   await send(
     maintainer,
     address,
-    "register_package",
+    method,
     [pkg.ecosystem, pkg.name, pkg.repo, pkg.policy, pkg.bond],
-    `register ${id}`,
+    `register ${id}${pkg.demo ? " (showcase, unverified)" : " (proving control)"}`,
   );
   await pause(2500);
 }
@@ -155,7 +189,7 @@ console.log(`
   ─────────────────────────────────────────────`);
 for (const p of packages ?? []) {
   console.log(
-    `  ${p.package_id.padEnd(18)} policy strength ${String(p.policy_strength).padStart(3)}/100   trust ${p.trust_score}`,
+    `  ${p.package_id.padEnd(22)} ${(p.verified ? "verified" : "unverified").padEnd(10)} policy strength ${String(p.policy_strength).padStart(3)}/100   trust ${p.trust_score}`,
   );
 }
 console.log("");
