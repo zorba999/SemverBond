@@ -1116,3 +1116,23 @@
   color: var(--muted);
   opacity: 0.85;
 }
+
+/* Standing accounting disclaimer in the hero. The reviewer's point was that
+   labelling the ledger in the contract while the marketing copy still talked
+   about money leaves the claim unresolved, so this sits above the fold rather
+   than in a footnote. */
+.hero__disclaimer {
+  max-width: 54ch;
+  margin: 1.6rem 0 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.hero__disclaimer strong {
+  color: var(--ink);
+}

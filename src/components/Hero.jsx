@@ -82,8 +82,8 @@ export default function Hero({ stats }) {
           Nobody has ever had to keep it. <strong>1.5.0</strong> says
           &ldquo;nothing breaks&rdquo; and sometimes everything does, and the
           only person who gets to rule on that is the person who shipped it.
-          SemverBond makes maintainers write the rule down, stake money on it,
-          and hand the verdict to validators who have no side in the fight.
+          SemverBond makes maintainers write the rule down, put a bond behind
+          it, and hand the verdict to validators who have no side in the fight.
         </p>
 
         <div className="hero__cta hero__reveal reveal">
@@ -94,6 +94,14 @@ export default function Hero({ stats }) {
             How it works
           </a>
         </div>
+
+        <p className="hero__disclaimer hero__reveal reveal">
+          <strong>Demonstration accounting.</strong> Bonds, stakes and payouts
+          shown anywhere on this site are bookkeeping held inside the contract.
+          StudioNet is gasless, so no value is escrowed, transferred or
+          redeemable, and withdrawing moves nothing. The adjudication is real;
+          the balances are not.
+        </p>
 
         <div className="hero__stats hero__reveal reveal">
           <Stat value={stats?.packages ?? 0} label="packages bonded" />

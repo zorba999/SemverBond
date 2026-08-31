@@ -48,8 +48,9 @@ export default function Footer() {
       </div>
 
       <p className="foot__note">
-        Testnet demo. Bonds are accounted inside the contract, not moved as
-        native value, because StudioNet is gasless.
+        Testnet demonstration. Bonds, stakes and payouts are bookkeeping held
+        inside the contract, never value: StudioNet is gasless, so nothing is
+        escrowed, transferred or redeemable.
       </p>
     </footer>
   );

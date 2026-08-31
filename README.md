@@ -2,13 +2,26 @@
 
 **On-chain accountability for semantic versioning promises, adjudicated by GenLayer validators.**
 
-A maintainer stakes a bond behind an **API policy** they write themselves in plain
+A maintainer puts a bond behind an **API policy** they write themselves in plain
 language. Any consumer can claim that a release violated it. GenLayer validators
-read the policy, fetch the real diff, and decide, with money and reputation on
-the line either way.
+read the policy, fetch the real diff, and decide, with the bond and the
+maintainer's public reliability score both moving on the outcome.
 
 Live on **GenLayer StudioNet** · contract
 [`0x4e5497B536Dd41c3Df7883595ce42d0f29E70077`](https://explorer-studio.genlayer.com/address/0x4e5497B536Dd41c3Df7883595ce42d0f29E70077)
+
+> ### Demonstration accounting, not value
+>
+> Bonds, stakes, slashes and payouts in this project are **bookkeeping held
+> inside the contract**. StudioNet is gasless and accounts hold no GEN, so
+> nothing is escrowed, transferred or redeemable, and `withdraw` moves
+> nothing. Every view returning a monetary figure also returns
+> `accounting: "demonstration"` and `value_backed: false`.
+>
+> The numbers model what a value-backed deployment would do. They are not
+> real economic accountability, and no claim of that is made anywhere in this
+> repository or on the site. What is real is the adjudication that moves
+> them.
 
 ---
 
