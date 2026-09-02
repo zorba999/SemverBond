@@ -10,6 +10,9 @@
  */
 import { loadDeployment, deployerClient, send, read, pause } from "./lib.mjs";
 
+/** atto -> GEN, keeping the decimals that sub-1 bonds live in. */
+const gen = (atto) => (Number(BigInt(atto)) / 1e18).toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+
 const target = (process.argv[2] ?? "all").trim();
 
 const { address } = loadDeployment();
@@ -54,7 +57,7 @@ for (const claimId of queue) {
   evidence   ${claim.files_seen} files / ${claim.commits_seen} commits
   clause     ${claim.clause}
   change     ${claim.change}
-  payout     ${(BigInt(claim.payout_atto) / 10n ** 18n).toString()} GEN
+  payout     ${gen(claim.payout_atto)} GEN
   reasoning  ${String(claim.reasoning ?? "").replace(/\n/g, " ")}
   ${bar}
 `);
@@ -69,7 +72,7 @@ for (const p of packages) {
   console.log(
     `  ${p.package_id.padEnd(18)} trust ${String(p.trust_score).padStart(3)}  ` +
       `upheld ${p.claims_upheld}/${p.claims_total}  ` +
-      `bond ${(BigInt(p.bond_atto) / 10n ** 18n).toString()} GEN`,
+      `bond ${gen(p.bond_atto)} GEN`,
   );
 }
 console.log("");

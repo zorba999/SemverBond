@@ -25,13 +25,32 @@ export function toAtto(gen) {
   return (BigInt(whole || "0") * GEN + BigInt(padded || "0")).toString();
 }
 
-/** atto -> a short human number. */
-export function fromAtto(atto, decimals = 0) {
+/**
+ * atto -> a short human number.
+ *
+ * Bonds are real transfers now and sized for a testnet faucet, so most
+ * amounts are well under 1 GEN. Truncating to whole units rendered every
+ * one of them as "0", which read as though the bond had vanished. Shows a
+ * few decimals, trims trailing zeros, and never lets a non-zero balance
+ * display as a bare zero.
+ */
+export function fromAtto(atto, decimals = 4) {
   const value = BigInt(atto ?? 0);
-  const whole = value / GEN;
-  if (decimals === 0) return whole.toString();
-  const frac = ((value % GEN) * 10n ** BigInt(decimals)) / GEN;
-  return `${whole}.${frac.toString().padStart(decimals, "0")}`;
+  if (value === 0n) return "0";
+
+  const negative = value < 0n;
+  const magnitude = negative ? -value : value;
+
+  const whole = magnitude / GEN;
+  const frac = ((magnitude % GEN) * 10n ** BigInt(decimals)) / GEN;
+
+  let out =
+    frac === 0n
+      ? whole.toString()
+      : `${whole}.${frac.toString().padStart(decimals, "0").replace(/0+$/, "")}`;
+
+  if (out === "0") out = `<0.${"0".repeat(decimals - 1)}1`;
+  return negative ? `-${out}` : out;
 }
 
 async function read(client, functionName, args = []) {
@@ -64,14 +83,16 @@ export const getCredits = (client, address) =>
  * network is doing instead of showing an opaque spinner - which matters
  * here, because adjudication genuinely takes a minute.
  */
-async function write(client, functionName, args, onStage) {
+async function write(client, functionName, args, onStage, value = 0n) {
   onStage?.({ stage: "signing" });
 
   const hash = await client.writeContract({
     address: CONTRACT_ADDRESS,
     functionName,
     args,
-    value: 0n,
+    // Bonds and stakes are the native value sent with the call, not an
+    // argument: the contract reads gl.message.value and custodies it.
+    value,
   });
 
   onStage?.({ stage: "submitted", hash });
@@ -96,9 +117,9 @@ export const registerPackage = (client, form, onStage) =>
       form.name.trim(),
       form.repo.trim(),
       form.policy.trim(),
-      toAtto(form.bond),
     ],
     onStage,
+    BigInt(toAtto(form.bond)),
   );
 
 export const fileClaim = (client, form, onStage) =>
@@ -110,16 +131,16 @@ export const fileClaim = (client, form, onStage) =>
       form.baseRef.trim(),
       form.headRef.trim(),
       form.breakage.trim(),
-      toAtto(form.stake),
     ],
     onStage,
+    BigInt(toAtto(form.stake)),
   );
 
 export const adjudicate = (client, claimId, onStage) =>
   write(client, "adjudicate", [Number(claimId)], onStage);
 
 export const topUpBond = (client, packageId, gen, onStage) =>
-  write(client, "top_up_bond", [packageId, toAtto(gen)], onStage);
+  write(client, "top_up_bond", [packageId], onStage, BigInt(toAtto(gen)));
 
 export const updatePolicy = (client, packageId, policy, onStage) =>
   write(client, "update_policy", [packageId, policy.trim()], onStage);

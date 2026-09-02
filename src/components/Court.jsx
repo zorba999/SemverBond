@@ -192,7 +192,7 @@ function ClaimCard({ claim, onRefresh }) {
               value={`${claim.files_seen} files · ${claim.commits_seen} commits`}
             />
             <Cell
-              label="Payout (bookkeeping)"
+              label="Payout"
               value={`${fromAtto(claim.payout_atto)} GEN`}
               accent={
                 Number(fromAtto(claim.payout_atto)) > 0

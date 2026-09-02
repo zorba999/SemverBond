@@ -96,11 +96,12 @@ export default function Hero({ stats }) {
         </div>
 
         <p className="hero__disclaimer hero__reveal reveal">
-          <strong>Demonstration accounting.</strong> Bonds, stakes and payouts
-          shown anywhere on this site are bookkeeping held inside the contract.
-          StudioNet is gasless, so no value is escrowed, transferred or
-          redeemable, and withdrawing moves nothing. The adjudication is real;
-          the balances are not.
+          <strong>Value-backed on a testnet.</strong> Bonds and stakes are
+          native GEN sent with the call and custodied by the contract;
+          settlement moves it and withdrawing transfers it out. The contract
+          never mints, so what it owes always equals what it holds. The
+          tokens are StudioNet testnet GEN, which is why the amounts are
+          small.
         </p>
 
         <div className="hero__stats hero__reveal reveal">

@@ -45,16 +45,24 @@ package can be protected:
 Chaining the two means "registry says npm:foo lives at owner/repo, and this
 address controls owner/repo, therefore this address controls npm:foo".
 
-ACCOUNTING MODEL - READ THIS
----------------------------
-Bonds, stakes, slashes and payouts in this contract are DEMONSTRATION
-ACCOUNTING, not value-backed. StudioNet is gasless and accounts hold no GEN,
-so nothing here escrows, transfers or redeems native value. The numbers are
-internal atto-denominated bookkeeping that models what a value-backed
-deployment would do; they are not real economic accountability and
-`withdraw` pays out nothing. Every view that returns a monetary figure also
-returns `accounting: "demonstration"` so no downstream consumer can mistake
-these for funds.
+SETTLEMENT
+----------
+Bonds and stakes are VALUE-BACKED. register_package and top_up_bond are
+payable and the bond IS the native value sent with the call; file_claim is
+payable and the stake IS the value sent. The contract custodies both.
+
+adjudicate moves that value between two internal owners, the package bond
+and the claimant's withdrawable balance, and never mints: an upheld claim
+moves payout + stake to the claimant, a rejected one folds the stake into
+the bond. withdraw then performs a real native transfer via emit_transfer.
+
+The contract is therefore always solvent by construction:
+
+    sum(package bonds) + sum(withdrawable) == custodied
+
+get_solvency exposes both sides so the invariant can be checked from
+outside at any time.
+
 """
 
 from genlayer import *
@@ -104,6 +112,15 @@ TIER_PENALTY = {
 
 VALID_TIERS = (TIER_NONE, TIER_MINOR, TIER_MAJOR, TIER_SEVERE)
 
+# A verdict that points at nothing. Kept in one place because both the
+# validator comparison and the settlement path have to agree on it.
+_NO_CITATION = ("", "none", "none found", "none.", "n/a", "na", "unknown")
+
+
+def _has_citation(change) -> bool:
+    """Whether a verdict actually named the change it is relying on."""
+    return str(change).strip().lower().rstrip(".") not in _NO_CITATION
+
 ECOSYSTEMS = ("npm", "pypi", "crates", "github")
 
 # Where each ecosystem publishes the repository it claims to be built from.
@@ -121,8 +138,8 @@ CONTROL_FILE = ".semverbond"
 PROV_VERIFIED = "verified"  # control of repo AND package name was proven
 PROV_DEMO = "demo"  # owner-seeded showcase, control NOT proven
 
-# Bookkeeping is not money. Say so everywhere it could be mistaken for money.
-ACCOUNTING_MODEL = "demonstration"
+# Settlement is value-backed: bonds and stakes are custodied native value.
+ACCOUNTING_MODEL = "value-backed"
 
 # Evidence budget. Bounded so the prompt stays inside compute limits and so
 # truncation itself stays deterministic across validators.
@@ -201,9 +218,10 @@ _NOISE_SUFFIXES = (
     ".map",
 )
 
-# Minimum bond so the badge means something.
-MIN_BOND_ATTO = 10 * 10**18
-MIN_STAKE_ATTO = 1 * 10**17
+# Minimum bond so the badge means something. Kept small because these are
+# real transfers on a testnet with a finite faucet, not free bookkeeping.
+MIN_BOND_ATTO = 5 * 10**16  # 0.05 GEN
+MIN_STAKE_ATTO = 1 * 10**15  # 0.001 GEN
 
 
 # --------------------------------------------------------------------------
@@ -653,6 +671,9 @@ class SemverBond(gl.Contract):
     total_bonded_atto: u256
     total_slashed_atto: u256
     total_upheld: u256
+    # Live obligations, so solvency can be checked without walking storage.
+    total_locked_atto: u256  # value currently sitting in package bonds
+    total_credited_atto: u256  # value settled to claimants, not yet withdrawn
 
     def __init__(self):
         self.owner = gl.message.sender_address
@@ -660,17 +681,18 @@ class SemverBond(gl.Contract):
         self.total_bonded_atto = u256(0)
         self.total_slashed_atto = u256(0)
         self.total_upheld = u256(0)
+        self.total_locked_atto = u256(0)
+        self.total_credited_atto = u256(0)
 
     # ---------------------------------------------------------------- writes
 
-    @gl.public.write
+    @gl.public.write.payable
     def register_package(
         self,
         ecosystem: str,
         name: str,
         repo: str,
         policy: str,
-        bond_atto: str,
     ) -> str:
         """
         Stake a bond behind a written API policy.
@@ -679,8 +701,8 @@ class SemverBond(gl.Contract):
         is protected: the repository via `.semverbond`, and the package name
         via the ecosystem registry pointing back at that same repository.
 
-        The bond is demonstration accounting, not escrowed value. See the
-        ACCOUNTING MODEL note at the top of this file.
+        The bond is the native value sent with this call. The contract
+        custodies it until it is slashed to a claimant or withdrawn.
         """
         ecosystem = ecosystem.strip().lower()
         if ecosystem not in ECOSYSTEMS:
@@ -698,7 +720,7 @@ class SemverBond(gl.Contract):
         if len(policy) < 60:
             raise gl.vm.UserError(f"{ERR_EXPECTED} policy too short to be enforceable")
 
-        bond = int(bond_atto)
+        bond = int(gl.message.value)
         if bond < MIN_BOND_ATTO:
             raise gl.vm.UserError(f"{ERR_EXPECTED} bond below minimum")
 
@@ -737,16 +759,16 @@ class SemverBond(gl.Contract):
         )
         self.package_ids.append(package_id)
         self.total_bonded_atto = u256(int(self.total_bonded_atto) + bond)
+        self.total_locked_atto = u256(int(self.total_locked_atto) + bond)
         return package_id
 
-    @gl.public.write
+    @gl.public.write.payable
     def register_demo_package(
         self,
         ecosystem: str,
         name: str,
         repo: str,
         policy: str,
-        bond_atto: str,
     ) -> str:
         """
         Seed a showcase entry whose control was NOT proven.
@@ -779,7 +801,7 @@ class SemverBond(gl.Contract):
         if len(policy) < 60:
             raise gl.vm.UserError(f"{ERR_EXPECTED} policy too short to be enforceable")
 
-        bond = int(bond_atto)
+        bond = int(gl.message.value)
         if bond < MIN_BOND_ATTO:
             raise gl.vm.UserError(f"{ERR_EXPECTED} bond below minimum")
 
@@ -811,6 +833,7 @@ class SemverBond(gl.Contract):
         )
         self.package_ids.append(package_id)
         self.total_bonded_atto = u256(int(self.total_bonded_atto) + bond)
+        self.total_locked_atto = u256(int(self.total_locked_atto) + bond)
         return package_id
 
     @gl.public.write
@@ -837,27 +860,28 @@ class SemverBond(gl.Contract):
         package.policy_strength = u256(graded["strength"])
         package.policy_note = graded["note"]
 
-    @gl.public.write
-    def top_up_bond(self, package_id: str, amount_atto: str) -> None:
+    @gl.public.write.payable
+    def top_up_bond(self, package_id: str) -> None:
+        """Add native value to an existing bond."""
         package = self._require_package(package_id)
         self._require_maintainer(package)
 
-        amount = int(amount_atto)
+        amount = int(gl.message.value)
         if amount <= 0:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} amount must be positive")
+            raise gl.vm.UserError(f"{ERR_EXPECTED} send value to top up")
 
         package.bond_atto = u256(int(package.bond_atto) + amount)
         package.active = True
         self.total_bonded_atto = u256(int(self.total_bonded_atto) + amount)
+        self.total_locked_atto = u256(int(self.total_locked_atto) + amount)
 
-    @gl.public.write
+    @gl.public.write.payable
     def file_claim(
         self,
         package_id: str,
         base_ref: str,
         head_ref: str,
         breakage: str,
-        stake_atto: str,
     ) -> u256:
         """Allege that a release violated the package's own policy."""
         package = self._require_package(package_id)
@@ -875,7 +899,7 @@ class SemverBond(gl.Contract):
         if len(breakage) < 20:
             raise gl.vm.UserError(f"{ERR_EXPECTED} describe what actually broke")
 
-        stake = int(stake_atto)
+        stake = int(gl.message.value)
         if stake < MIN_STAKE_ATTO:
             raise gl.vm.UserError(f"{ERR_EXPECTED} stake below minimum")
 
@@ -924,6 +948,8 @@ class SemverBond(gl.Contract):
         self.claim_ids.append(claim_id)
         self.next_claim_id = u256(int(self.next_claim_id) + 1)
         package.claims_total = u256(int(package.claims_total) + 1)
+        # The stake is custodied from here until adjudication assigns it.
+        self.total_locked_atto = u256(int(self.total_locked_atto) + stake)
         return claim_id
 
     @gl.public.write
@@ -959,6 +985,16 @@ class SemverBond(gl.Contract):
 
         # ---- settlement (deterministic) ----
         tier = str(verdict["tier"])
+
+        # A breach has to point at something concrete before it can move
+        # value. The validator comparison already refuses an uncited breach,
+        # but that only governs agreement BETWEEN nodes: a leader whose
+        # verdict nobody contradicts would otherwise still settle one. This
+        # is the deterministic backstop, so the rule holds even with a
+        # single node and cannot drift from the consensus rule above.
+        if not _has_citation(verdict["change"]):
+            tier = TIER_NONE
+
         upheld = bool(verdict["breach"]) and tier != TIER_NONE
 
         claim.tier = tier
@@ -986,8 +1022,16 @@ class SemverBond(gl.Contract):
             if package.bond_atto == 0:
                 package.active = False
 
-            # Claimant gets the payout and their stake back.
+            # Payout and the returned stake move from custody to the
+            # claimant's withdrawable balance. Nothing is minted: the payout
+            # came out of the bond above, the stake was already custodied.
             self._credit(str(claim.claimant), payout + stake)
+            self.total_locked_atto = u256(
+                int(self.total_locked_atto) - payout - stake
+            )
+            self.total_credited_atto = u256(
+                int(self.total_credited_atto) + payout + stake
+            )
 
             claim.status = STATUS_UPHELD
             claim.payout_atto = u256(payout)
@@ -995,7 +1039,8 @@ class SemverBond(gl.Contract):
             self.total_upheld = u256(int(self.total_upheld) + 1)
         else:
             # A rejected claim costs the claimant their stake, which lands in
-            # the bond it tried to take from.
+            # the bond it tried to take from. Both are already custodied, so
+            # total_locked_atto is unchanged: only its owner is.
             package.bond_atto = u256(int(package.bond_atto) + stake)
             claim.status = STATUS_REJECTED
             claim.payout_atto = u256(0)
@@ -1005,21 +1050,47 @@ class SemverBond(gl.Contract):
     @gl.public.write
     def withdraw(self) -> str:
         """
-        Clear the caller's settlement credits.
+        Send the caller's settled balance out as a real native transfer.
 
-        This transfers NOTHING. There is no native value behind these
-        numbers to send: it zeroes a bookkeeping row and reports what the
-        row held. A value-backed deployment would move funds here; on
-        gasless StudioNet there are no funds to move.
+        Credit is zeroed BEFORE the transfer is emitted. The emit is queued
+        for after this transaction, but writing the balance first means even
+        a re-entrant call finds nothing left to claim twice.
         """
         who = gl.message.sender_address.as_hex
         amount = int(self.credits.get(who, u256(0)))
         if amount <= 0:
             raise gl.vm.UserError(f"{ERR_EXPECTED} nothing to withdraw")
+
         self.credits[who] = u256(0)
+        self.total_credited_atto = u256(int(self.total_credited_atto) - amount)
+
+        gl.get_contract_at(gl.message.sender_address).emit_transfer(
+            value=u256(amount), on="finalized"
+        )
         return str(amount)
 
     # ----------------------------------------------------------------- views
+
+    @gl.public.view
+    def get_solvency(self) -> dict:
+        """
+        Both sides of the invariant, for anyone who wants to check it.
+
+        `custodied` is what the contract actually holds on chain. `owed` is
+        every obligation it has recorded. Settlement only ever moves value
+        between the two owners below, so these must match.
+        """
+        locked = int(self.total_locked_atto)
+        credited = int(self.total_credited_atto)
+        held = int(gl.get_contract_at(gl.message.contract_address).balance)
+        return {
+            "custodied_atto": str(held),
+            "owed_atto": str(locked + credited),
+            "locked_in_bonds_atto": str(locked),
+            "owed_to_claimants_atto": str(credited),
+            "solvent": held >= locked + credited,
+            "accounting": ACCOUNTING_MODEL,
+        }
 
     @gl.public.view
     def get_stats(self) -> dict:
@@ -1351,8 +1422,7 @@ class SemverBond(gl.Contract):
 
             # A breach verdict must point at something concrete.
             if their_tier != TIER_NONE:
-                cited = str(theirs.get("change", "")).strip().lower()
-                if not cited or cited in ("none", "none found", "n/a"):
+                if not _has_citation(theirs.get("change", "")):
                     return False
 
             return True

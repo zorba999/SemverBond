@@ -80,10 +80,10 @@ async function resilient(fn, { attempts = 4, label = "call" } = {}) {
 }
 
 /** Send a write and block until the network has decided on it. */
-export async function send(client, address, functionName, args, label) {
+export async function send(client, address, functionName, args, label, value = 0n) {
   process.stdout.write(`  → ${label ?? functionName} ... `);
   const hash = await resilient(
-    () => client.writeContract({ address, functionName, args, value: 0n }),
+    () => client.writeContract({ address, functionName, args, value }),
     { label: label ?? functionName },
   );
   const receipt = await resilient(

@@ -16,7 +16,9 @@ import {
   pause,
 } from "./lib.mjs";
 
-const GEN = (n) => (BigInt(n) * 10n ** 18n).toString();
+// Bonds and stakes are real transfers now, so these are sized for a
+// testnet balance rather than the round numbers a whitepaper would use.
+const GEN = (n) => BigInt(Math.round(n * 1e6)) * 10n ** 12n;
 
 // The three upstream packages below adjudicate real, historically disputed
 // releases, but nobody deploying this contract controls psf/requests. They
@@ -33,7 +35,7 @@ const PACKAGES = [
     name: "requests",
     repo: "psf/requests",
     demo: true,
-    bond: GEN(500),
+    bond: GEN(0.5),
     policy: `Public API means every name exported from requests/__init__.py and documented at requests.readthedocs.io.
 
 Explicitly public: Session, Request, Response, PreparedRequest, HTTPAdapter, and the documented signatures of HTTPAdapter.send, build_response, init_poolmanager, proxy_manager_for and cert_verify. Subclassing HTTPAdapter and overriding those documented methods is a supported extension point and their signatures are covered by this policy.
@@ -49,7 +51,7 @@ Removal requires a DeprecationWarning shipped in at least two prior minor releas
     name: "serde",
     repo: "serde-rs/serde",
     demo: true,
-    bond: GEN(300),
+    bond: GEN(0.3),
     policy: `Public API means the Rust items exported from the serde crate root and the attribute syntax accepted by serde_derive: Serialize, Deserialize, Serializer, Deserializer, and the documented container and field attributes.
 
 Items marked #[doc(hidden)] and anything under serde::__private are internal and may change at any time.
@@ -63,7 +65,7 @@ Build-time behaviour, dependency graph, and the distribution format of the crate
     name: "express",
     repo: "expressjs/express",
     demo: true,
-    bond: GEN(250),
+    bond: GEN(0.25),
     policy: `Express is maintained on a best-effort basis by volunteers.
 
 The public API is whatever the maintainers consider public at the time of a given release. Users are expected to read the release notes before upgrading.
@@ -79,7 +81,7 @@ We try our best not to break things, but we reserve the right to change any beha
     name: "SemverBond",
     repo: "zorba999/SemverBond",
     demo: false,
-    bond: GEN(100),
+    bond: GEN(0.1),
     policy: `Public API means the intelligent contract's @gl.public.write and @gl.public.view method names, their parameter order, and the key names of the dicts they return.
 
 Explicitly public: register_package, file_claim, adjudicate, get_package, get_claim, list_packages, list_claims, get_stats, and every key documented in the README as part of a view payload.
@@ -95,21 +97,21 @@ const CLAIMS = [
     package_id: "pypi:requests",
     base_ref: "v2.31.0",
     head_ref: "v2.32.0",
-    stake: GEN(5),
+    stake: GEN(0.005),
     breakage: `We ship a custom HTTPAdapter subclass that overrides cert_verify(self, conn, url, verify, cert) to point at a corporate CA bundle. After upgrading from 2.31.0 to 2.32.0 every HTTPS request through that adapter fails, because the adapter is no longer the component that resolves verification the way it used to. This is a documented extension point and the release was published as a minor version with no deprecation cycle.`,
   },
   {
     package_id: "crates:serde",
     base_ref: "v1.0.170",
     head_ref: "v1.0.171",
-    stake: GEN(5),
+    stake: GEN(0.005),
     breakage: `After 1.0.171 our build began pulling a precompiled binary artifact for the derive macro instead of building it from source. Our air-gapped CI cannot fetch or execute it, so the build fails outright. Shipping a precompiled blob changes how the crate is consumed and it landed in a patch release with no warning.`,
   },
   {
     package_id: "npm:express",
     base_ref: "4.18.2",
     head_ref: "4.19.0",
-    stake: GEN(5),
+    stake: GEN(0.005),
     breakage: `Upgrading from 4.18.2 to 4.19.0 changed how res.redirect and the query parser handle percent-encoded values. Several of our route tests that assert on the exact Location header and on parsed query shapes now fail. We expected a minor bump to be a drop-in upgrade.`,
   },
 ];
@@ -146,8 +148,9 @@ for (const pkg of PACKAGES) {
     maintainer,
     address,
     method,
-    [pkg.ecosystem, pkg.name, pkg.repo, pkg.policy, pkg.bond],
+    [pkg.ecosystem, pkg.name, pkg.repo, pkg.policy],
     `register ${id}${pkg.demo ? " (showcase, unverified)" : " (proving control)"}`,
+    pkg.bond, // the bond IS the value sent
   );
   await pause(2500);
 }
@@ -169,14 +172,9 @@ for (const claim of CLAIMS) {
     claimant,
     address,
     "file_claim",
-    [
-      claim.package_id,
-      claim.base_ref,
-      claim.head_ref,
-      claim.breakage,
-      claim.stake,
-    ],
+    [claim.package_id, claim.base_ref, claim.head_ref, claim.breakage],
     `claim ${claim.package_id} ${claim.base_ref}→${claim.head_ref}`,
+    claim.stake, // the stake IS the value sent
   );
   await pause(2500);
 }

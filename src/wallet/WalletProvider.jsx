@@ -35,6 +35,23 @@ export function createReadClient() {
   return createClient({ chain: studionet });
 }
 
+/**
+ * Signing client for the Snap path.
+ *
+ * Both `provider` and `account` are required. A client built from the
+ * provider alone can read and can drive the Snap handshake, but every write
+ * fails with "No account set", because nothing told it which of the
+ * wallet's accounts is the active one. Anywhere the selected account can
+ * change, the client has to be rebuilt through here.
+ */
+function buildSnapClient(account) {
+  return createClient({
+    chain: studionet,
+    provider: window.ethereum,
+    account,
+  });
+}
+
 function loadBurnerKey() {
   try {
     return window.localStorage.getItem(STORAGE_KEY);
@@ -122,13 +139,14 @@ export function WalletProvider({ children }) {
     try {
       if (!window.ethereum) throw new Error("MetaMask is not installed");
 
-      const client = createClient({
+      // Handshake client. This one only exists to install / wake the Snap
+      // and let the user pick an account; it is deliberately not the client
+      // we keep, because at this point there is no account to sign with.
+      const handshake = createClient({
         chain: studionet,
         provider: window.ethereum,
       });
-
-      // Installs / wakes the GenLayer Snap and selects the account.
-      await client.connect("studionet");
+      await handshake.connect("studionet");
 
       const accounts = await window.ethereum.request({
         method: "eth_requestAccounts",
@@ -136,7 +154,10 @@ export function WalletProvider({ children }) {
       const account = accounts?.[0];
       if (!account) throw new Error("MetaMask returned no account");
 
-      clientRef.current = client;
+      // A provider alone is not enough to sign: writes fail with
+      // "No account set" unless the client is built with the account the
+      // user actually selected. Rebuild it now that we know who that is.
+      clientRef.current = buildSnapClient(account);
       setAddress(account);
       setConnector("metamask");
       setStatus("ready");
@@ -178,8 +199,15 @@ export function WalletProvider({ children }) {
   useEffect(() => {
     if (connector !== "metamask" || !window.ethereum) return undefined;
     const onAccounts = (accounts) => {
-      if (!accounts?.length) disconnect();
-      else setAddress(accounts[0]);
+      if (!accounts?.length) {
+        disconnect();
+        return;
+      }
+      // Rebuild the client too, not just the label. Swapping the displayed
+      // address while the client still holds the previous account would
+      // sign as whoever was connected first.
+      clientRef.current = buildSnapClient(accounts[0]);
+      setAddress(accounts[0]);
     };
     window.ethereum.on?.("accountsChanged", onAccounts);
     return () => window.ethereum.removeListener?.("accountsChanged", onAccounts);

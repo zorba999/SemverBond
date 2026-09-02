@@ -8,20 +8,24 @@ read the policy, fetch the real diff, and decide, with the bond and the
 maintainer's public reliability score both moving on the outcome.
 
 Live on **GenLayer StudioNet** · contract
-[`0x4e5497B536Dd41c3Df7883595ce42d0f29E70077`](https://explorer-studio.genlayer.com/address/0x4e5497B536Dd41c3Df7883595ce42d0f29E70077)
+[`0xc342a3fB53117eC8E925f171c7Cf9de3B96aD9Ba`](https://explorer-studio.genlayer.com/address/0xc342a3fB53117eC8E925f171c7Cf9de3B96aD9Ba)
 
-> ### Demonstration accounting, not value
+> ### Value-backed settlement
 >
-> Bonds, stakes, slashes and payouts in this project are **bookkeeping held
-> inside the contract**. StudioNet is gasless and accounts hold no GEN, so
-> nothing is escrowed, transferred or redeemable, and `withdraw` moves
-> nothing. Every view returning a monetary figure also returns
-> `accounting: "demonstration"` and `value_backed: false`.
+> Bonds and stakes are **native GEN sent with the call**. `register_package`
+> and `file_claim` are payable and the contract custodies the value;
+> `withdraw` transfers it back out with `emit_transfer`.
 >
-> The numbers model what a value-backed deployment would do. They are not
-> real economic accountability, and no claim of that is made anywhere in this
-> repository or on the site. What is real is the adjudication that moves
-> them.
+> Settlement only ever moves that value between two owners, the package bond
+> and a claimant's withdrawable balance, so the contract cannot mint:
+>
+> ```
+> sum(bonds) + sum(withdrawable) == custodied
+> ```
+>
+> `get_solvency` returns both sides, and `npm run verify:solvency` checks
+> them against the RPC balance. These are StudioNet testnet tokens, which is
+> why the amounts are fractions of a GEN rather than round numbers.
 
 ---
 
@@ -90,39 +94,43 @@ diffs are real; the claim of maintainer identity is the staged part.
 .semverbond in zorba999/SemverBond@HEAD names 0x4e00eda6...02753b9f
 ```
 
-| Package | Identity | Policy strength | Claim | Verdict |
-|---|---|---|---|---|
-| `pypi:requests` | unverified | **78** | `v2.31.0 → v2.32.0`, custom `HTTPAdapter` broke | REJECTED, 76% |
-| `crates:serde` | unverified | **82** | `v1.0.170 → v1.0.171`, precompiled binary | REJECTED, 100% |
-| `npm:express` | unverified | **8** | `4.18.2 → 4.19.0`, redirect handling changed | REJECTED, 97% |
-| `github:SemverBond` | **control proven** | **86** | none filed | n/a |
+| Package | Identity | Bond | Policy strength | Claim | Verdict |
+|---|---|---|---|---|---|
+| `pypi:requests` | unverified | 0.505 GEN | **92** | `v2.31.0 → v2.32.0`, custom `HTTPAdapter` broke | REJECTED, 80% |
+| `crates:serde` | unverified | 0.305 GEN | **85** | `v1.0.170 → v1.0.171`, precompiled binary | REJECTED, 98% |
+| `npm:express` | unverified | 0.255 GEN | **20** | `4.18.2 → 4.19.0`, redirect handling changed | REJECTED, 97% |
+| `github:SemverBond` | **control proven** | 0.1 GEN | **80** | none filed | n/a |
+
+Those bonds sum to exactly the 1.165 GEN the contract custodies on chain,
+because each rejected claim folded its forfeited 0.005 stake into the bond
+it failed to take from.
 
 All three currently reject, and the reasons are the interesting part.
 
 **Express is the thesis.** Validators *did* find the behavioural change in
 `lib/response.js` and still ruled no breach, because that policy reserves the
 right to change any behaviour in any release. The maintainer is protected
-from claims and their badge is worth **8/100**. You cannot write your way out
-of the system; you can only choose which side of it to be worthless on.
+from claims and their badge is worth **20/100**. You cannot write your way
+out of the system; you can only choose which side of it to be worthless on.
 
-**Requests is the guardrail.** The evidence does contain the hunk that
-rewrites `cert_verify`, and the verdict still says no breach, because that
-policy protects *documented signatures* and the signature did not change,
-only the behaviour behind it. That is a defensible reading of the policy as
-written, and it is a good illustration of why the policy is the thing that
-decides.
+**Requests is the guardrail.** The evidence contains the hunk that rewrites
+`cert_verify`, and the verdict is still no breach, because that policy
+protects *documented signatures* and the signature did not change, only the
+behaviour behind it. That is a defensible reading of the policy as written.
 
-An earlier revision of this README advertised this claim as upheld with a
-100 GEN slash. That was one sampling of a non-deterministic judge and it did
-not reproduce; the table above is what the deployed contract actually
-returns. The slashing path is implemented and unit-reachable but is not
-currently exercised by the seeded data.
+An earlier revision of this README advertised the requests claim as upheld
+with a slash. That was one sampling of a non-deterministic judge and did not
+reproduce; the table above is what the deployed contract actually returns.
+The slashing path is covered by the test suite rather than by the seeded
+data.
 
 ## Architecture
 
 ```
 contracts/semver_bond.py     the intelligent contract (Python / GenVM)
+tests/direct/                35 tests, no server, ~1s
 scripts/deploy.mjs           deploy to StudioNet
+scripts/verify-solvency.mjs  check custody against obligations on chain
 scripts/seed.mjs             register 4 packages, file 3 claims
 scripts/adjudicate.mjs       push claims through consensus
 src/wallet/                  the wallet adapter (burner + MetaMask)
@@ -231,6 +239,46 @@ npm run lint:contract
 
 ---
 
+## Tests
+
+```bash
+npm test
+```
+
+35 direct-mode tests run the real GenVM in-process with web and LLM calls
+mocked. No server, no Docker, about a second.
+
+| File | Covers |
+|---|---|
+| `test_settlement.py` | conservation: value changes owner, never appears. Bond floors, stake custody, upheld and rejected settlement, withdraw discharging exactly once, payout never exceeding the bond. |
+| `test_binding.py` | the guarantees a verdict rests on: SHA and policy pinning, a rewritten policy failing to reach a filed claim, both halves of the identity proof, and the claim rules. |
+| `test_evidence.py` | the pure selection helpers: identifier extraction, relevance ranking, and hunk selection recovering a change a head clip would lose. |
+
+Two things worth knowing about what these can and cannot show.
+
+The direct VM does not credit a contract's native balance when a payable
+call carries value, so `custodied_atto` reads 0 in-process. The settlement
+tests therefore assert the **owed** side, that `locked + credited` is
+conserved and every atto has exactly one owner. Real custody is checked
+against the deployed contract by `npm run verify:solvency`, which compares
+the contract's own accounting to the RPC balance.
+
+`gltest` 0.29.2 cannot load a contract on Windows: it dup's a temp file onto
+stdin and then unlinks it, which POSIX allows and Windows does not.
+`tests/direct/conftest.py` makes that one unlink non-fatal, narrowed to
+`PermissionError` on paths inside the temp directory.
+
+### What the tests found
+
+Writing them surfaced a real bug. The rule that a breach must cite a
+concrete change lived only in the validator comparison, which governs
+agreement *between* nodes. A leader whose verdict nobody contradicted could
+still settle an uncited breach and move value. The rule now also runs
+deterministically in `adjudicate`, and both paths share one `_has_citation`
+helper so they cannot drift.
+
+---
+
 ## Deploying to Vercel
 
 The repo **is** the Vercel project. Vite sits at the root, so no root-directory
@@ -270,13 +318,12 @@ anyone connects.
 
 ## Known limits
 
-- **Bonds are demonstration accounting, not value.** StudioNet is gasless and
-  accounts hold no GEN, so there is nothing to escrow. Bonds, stakes, slashes
-  and payouts are atto-denominated bookkeeping that models what a
-  value-backed deployment would do, `withdraw` transfers nothing, and every
-  view returning a monetary figure also returns `accounting: "demonstration"`
-  so no consumer can mistake these for funds. This is a deliberate labelling
-  choice rather than a claim of economic accountability.
+- **Testnet value.** Settlement is value-backed and the contract really does
+  custody what it is owed, but the tokens are StudioNet GEN from a faucet.
+  The amounts are sized to that, so bonds are fractions of a GEN.
+- **Withdrawal settles asynchronously.** `withdraw` zeroes the balance and
+  then emits the transfer on `finalized`, so the credit is discharged in the
+  same transaction while the transfer lands after it.
 - **GitHub rate limits.** The contract calls the unauthenticated GitHub API, so
   every validator consumes quota. A 403 or 429 is classified `[TRANSIENT]`,
   which makes validators agree they were rate-limited rather than disagree on a

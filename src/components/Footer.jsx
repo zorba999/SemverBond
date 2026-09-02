@@ -48,9 +48,8 @@ export default function Footer() {
       </div>
 
       <p className="foot__note">
-        Testnet demonstration. Bonds, stakes and payouts are bookkeeping held
-        inside the contract, never value: StudioNet is gasless, so nothing is
-        escrowed, transferred or redeemable.
+        StudioNet testnet. Bonds and stakes are native GEN custodied by the
+        contract; what it owes always equals what it holds.
       </p>
     </footer>
   );

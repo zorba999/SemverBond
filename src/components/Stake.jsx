@@ -40,10 +40,9 @@ export default function Stake({ packages, preselect, onDone }) {
             Put something behind it
           </h2>
           <p className="stake__lede">
-            StudioNet is gasless, so a burner wallet is enough. Bonds here are
-            demonstration accounting: numbers kept inside the contract, not
-            value it holds. Nothing is escrowed and nothing can be redeemed.
-            What is real is the adjudication that moves them.
+            A burner wallet is enough to read, but bonds and stakes are real
+            transfers: the amount you send with the call is the bond, and the
+            contract custodies it until it is slashed or withdrawn.
           </p>
 
           <div className="stake__tabs">
@@ -138,7 +137,7 @@ function ClaimForm({ packages, preselect, onDone }) {
     baseRef: "",
     headRef: "",
     breakage: "",
-    stake: "5",
+    stake: "0.005",
   });
 
   useEffect(() => {
@@ -157,7 +156,7 @@ function ClaimForm({ packages, preselect, onDone }) {
     form.headRef.trim() &&
     form.baseRef.trim() !== form.headRef.trim() &&
     form.breakage.trim().length >= 20 &&
-    Number(form.stake) >= 0.1;
+    Number(form.stake) >= 0.001;
 
   return (
     <form
@@ -227,8 +226,8 @@ function ClaimForm({ packages, preselect, onDone }) {
         <input
           id="claim-stake"
           type="number"
-          min="0.1"
-          step="0.1"
+          min="0.001"
+          step="0.001"
           value={form.stake}
           onChange={set("stake")}
         />
@@ -256,7 +255,7 @@ function RegisterForm({ onDone }) {
     name: "",
     repo: "",
     policy: "",
-    bond: "100",
+    bond: "0.05",
   });
 
   const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
@@ -265,7 +264,7 @@ function RegisterForm({ onDone }) {
     form.name.trim() &&
     /^[^/\s]+\/[^/\s]+$/.test(form.repo.trim()) &&
     form.policy.trim().length >= 60 &&
-    Number(form.bond) >= 10;
+    Number(form.bond) >= 0.05;
 
   return (
     <form
@@ -338,8 +337,8 @@ function RegisterForm({ onDone }) {
         <input
           id="reg-bond"
           type="number"
-          min="10"
-          step="10"
+          min="0.05"
+          step="0.05"
           value={form.bond}
           onChange={set("bond")}
         />

@@ -11,7 +11,10 @@
     "lint:contract": "genvm-lint check contracts/semver_bond.py",
     "deploy": "node scripts/deploy.mjs",
     "seed": "node scripts/seed.mjs",
-    "adjudicate": "node scripts/adjudicate.mjs"
+    "adjudicate": "node scripts/adjudicate.mjs",
+    "test": "pytest",
+    "test:contract": "pytest tests/direct -v",
+    "verify:solvency": "node scripts/verify-solvency.mjs"
   },
   "dependencies": {
     "genlayer-js": "1.1.8",

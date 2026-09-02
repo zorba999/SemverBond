@@ -143,7 +143,7 @@ function PackageCard({ pkg, onInspect }) {
 
       <dl className="pkg__facts">
         <Fact
-          label="Bond (bookkeeping)"
+          label="Bond"
           value={`${fromAtto(pkg.bond_atto)} GEN`}
         />
         <Fact

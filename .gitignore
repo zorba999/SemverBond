@@ -15,3 +15,8 @@ dist
 # Python bytecode from linting
 __pycache__/
 *.pyc
+
+# python test artifacts
+.pytest_cache/
+__pycache__/
+artifacts/

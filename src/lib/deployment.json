@@ -1,8 +1,8 @@
 {
-  "address": "0x4e5497B536Dd41c3Df7883595ce42d0f29E70077",
-  "txHash": "0x5f0dfb9752871ed4864be2d8c97e2f658ed33516dc7e147855fb125495f98c7f",
+  "address": "0xc342a3fB53117eC8E925f171c7Cf9de3B96aD9Ba",
+  "txHash": "0xac6d61c6f596fa983144ffffb69cf6d67dbe3833d8f1a12676f06b6e9010049d",
   "chainId": 61999,
   "network": "studionet",
   "deployer": "0x4e00Eda68DaC53c98f524CDcCfEb2DC502753B9f",
-  "deployedAt": "2026-08-28T16:24:55.886Z"
+  "deployedAt": "2026-09-02T13:18:56.474Z"
 }
