@@ -41,7 +41,9 @@ export function trustColor(score) {
 }
 
 export const STAGE_COPY = {
+  checking: "Checking whether this would be accepted…",
   signing: "Signing locally…",
   submitted: "Submitted, validators are picking it up",
+  confirming: "Finalized, confirming what landed…",
   finalized: "Finalized on GenLayer",
 };

@@ -122,6 +122,60 @@ export const registerPackage = (client, form, onStage) =>
     BigInt(toAtto(form.bond)),
   );
 
+/**
+ * Ask the contract whether a claim would be accepted, before paying for it.
+ *
+ * file_claim refunds rather than reverting, so a refused filing still costs
+ * a transaction and still finalizes successfully. Checking first means the
+ * common mistakes are caught for free and the user is told which one.
+ */
+export const preflightClaim = (client, form) =>
+  client.readContract({
+    address: CONTRACT_ADDRESS,
+    functionName: "preflight_claim",
+    args: [
+      form.packageId,
+      form.baseRef.trim(),
+      form.headRef.trim(),
+      form.breakage.trim(),
+      toAtto(form.stake),
+    ],
+    jsonSafeReturn: true,
+  });
+
+/**
+ * Did the claim actually land?
+ *
+ * Two refusals cannot be caught by preflight, because both need the
+ * network: refs that resolve to the same commit, and a duplicate of an
+ * existing claim. Both come back as a SUCCESSFUL transaction that filed
+ * nothing and refunded the stake, so the only honest way to report the
+ * outcome is to look at whether the claim is there.
+ */
+export async function confirmClaimLanded(client, form) {
+  const claims = await client.readContract({
+    address: CONTRACT_ADDRESS,
+    functionName: "list_claims",
+    args: [""],
+    jsonSafeReturn: true,
+  });
+  const base = form.baseRef.trim();
+  const head = form.headRef.trim();
+  const found = (claims ?? []).some(
+    (c) =>
+      c.package_id === form.packageId &&
+      c.base_ref === base &&
+      c.head_ref === head,
+  );
+  return found
+    ? { ok: true }
+    : {
+        ok: false,
+        reason:
+          "the network refused it and refunded your stake, most likely a duplicate or two refs on the same commit",
+      };
+}
+
 export const fileClaim = (client, form, onStage) =>
   write(
     client,

@@ -39,9 +39,12 @@ def file_claim(vm, contract, who, stake=STAKE):
     vm.sender = who
     vm.deal(who, 100 * GEN)
     vm.value = stake
-    claim_id = contract.file_claim("npm:widget", "v1.0.0", "v1.1.0", "parse() is gone and our build fails")
+    result = contract.file_claim(
+        "npm:widget", "v1.0.0", "v1.1.0", "parse() is gone and our build fails"
+    )
     vm.value = 0
-    return claim_id
+    assert result["accepted"] is True, result["reason"]
+    return result["claim_id"]
 
 
 def test_bond_is_the_value_sent(bond):
@@ -57,7 +60,7 @@ def test_registration_locks_the_bond(bond):
     assert credited == 0
 
 
-def test_bond_below_minimum_is_refused(direct_vm, direct_deploy, direct_alice):
+def test_bond_below_minimum_is_refunded(direct_vm, direct_deploy, direct_alice):
     from conftest import CONTRACT, POLICY, REPO, mock_identity, mock_policy_grade
 
     contract = direct_deploy(CONTRACT)
@@ -66,9 +69,14 @@ def test_bond_below_minimum_is_refused(direct_vm, direct_deploy, direct_alice):
     direct_vm.sender = direct_alice
     direct_vm.deal(direct_alice, 100 * GEN)
     direct_vm.value = 1  # one atto, far under the floor
-    with direct_vm.expect_revert("bond below minimum"):
-        contract.register_package("npm", "widget", REPO, POLICY)
+    result = contract.register_package("npm", "widget", REPO, POLICY)
     direct_vm.value = 0
+
+    # Payable methods refund rather than revert: a rollback would keep the
+    # value. See test_atomic_filing.py for the full argument.
+    assert result["accepted"] is False
+    assert "bond below minimum" in result["reason"]
+    assert int(result["refunded_atto"]) == 1
 
 
 def test_stake_is_custodied_on_filing(bond, direct_vm, direct_bob):

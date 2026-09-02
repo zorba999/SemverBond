@@ -63,6 +63,25 @@ The contract is therefore always solvent by construction:
 get_solvency exposes both sides so the invariant can be checked from
 outside at any time.
 
+ATOMIC FILING - WHY PAYABLE ENTRY POINTS NEVER RAISE
+----------------------------------------------------
+A reverted GenVM transaction does NOT return the value attached to it. A
+rollback undoes storage, but the native value stays with the contract, so
+`raise` inside a payable method silently confiscates the caller's money and
+leaves the contract holding value it owes to nobody.
+
+Measured on StudioNet: filing a claim against a package that does not exist
+rolled back with "[EXPECTED] unknown package", and still moved 0.005 GEN
+from the caller to the contract, with `owed` unchanged.
+
+So every payable entry point here validates into a REASON STRING instead of
+raising. On failure it refunds the full attached amount with emit_transfer,
+writes no claim, no bond and no accounting entry, and returns
+`accepted: false` with the reason. The transaction succeeds; the rejection
+is data, not a revert.
+
+Non-payable methods still raise, because there is nothing to strand.
+
 """
 
 from genlayer import *
@@ -662,6 +681,8 @@ class SemverBond(gl.Contract):
 
     claims: TreeMap[u256, Claim]
     claim_ids: DynArray[u256]
+    # Fingerprint -> claim id, so the same dispute cannot be filed twice.
+    claim_keys: TreeMap[str, u256]
 
     # Demo settlement ledger. StudioNet is gasless, so bonds are accounted in
     # atto-units inside the contract rather than moved as native value.
@@ -693,7 +714,7 @@ class SemverBond(gl.Contract):
         name: str,
         repo: str,
         policy: str,
-    ) -> str:
+    ) -> dict:
         """
         Stake a bond behind a written API policy.
 
@@ -704,38 +725,45 @@ class SemverBond(gl.Contract):
         The bond is the native value sent with this call. The contract
         custodies it until it is slashed to a claimant or withdrawn.
         """
+        bond = int(gl.message.value)
+        sender = gl.message.sender_address.as_hex
+
         ecosystem = ecosystem.strip().lower()
         if ecosystem not in ECOSYSTEMS:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} unsupported ecosystem")
+            return self._reject_bond(sender, bond, "unsupported ecosystem")
 
         name = name.strip()
         if not name:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} package name required")
+            return self._reject_bond(sender, bond, "package name required")
 
         repo = _clean_repo(repo)
         if repo.count("/") != 1 or repo.startswith("/") or repo.endswith("/"):
-            raise gl.vm.UserError(f"{ERR_EXPECTED} repo must be 'owner/name'")
+            return self._reject_bond(sender, bond, "repo must be 'owner/name'")
 
         policy = policy.strip()
         if len(policy) < 60:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} policy too short to be enforceable")
+            return self._reject_bond(sender, bond, "policy too short to be enforceable")
 
-        bond = int(gl.message.value)
         if bond < MIN_BOND_ATTO:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} bond below minimum")
+            return self._reject_bond(sender, bond, "bond below minimum")
 
         package_id = f"{ecosystem}:{name}"
         if package_id in self.packages:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} package already registered")
+            return self._reject_bond(sender, bond, "package already registered")
 
         # Prove control BEFORE grading, so an impostor cannot burn LLM
         # budget on a package they were never going to be allowed to hold.
         sender = gl.message.sender_address.as_hex
-        control_proof = self._prove_repo_control(repo, sender)
-        registry_proof = self._prove_registry_link(ecosystem, name, repo)
-
-        # The network grades the policy before it can protect anyone.
-        graded = self._grade_policy(policy)
+        # These reach the network and can raise. An escaping error would
+        # revert, and a revert keeps the bond, so failures are converted
+        # into a refund here as well.
+        try:
+            control_proof = self._prove_repo_control(repo, sender)
+            registry_proof = self._prove_registry_link(ecosystem, name, repo)
+            graded = self._grade_policy(policy)
+        except gl.vm.UserError as err:
+            message = str(getattr(err, "message", err))
+            return self._reject_bond(sender, bond, f"verification failed: {message}")
 
         self.packages[package_id] = Package(
             package_id=package_id,
@@ -760,7 +788,12 @@ class SemverBond(gl.Contract):
         self.package_ids.append(package_id)
         self.total_bonded_atto = u256(int(self.total_bonded_atto) + bond)
         self.total_locked_atto = u256(int(self.total_locked_atto) + bond)
-        return package_id
+        return {
+            "accepted": True,
+            "package_id": package_id,
+            "reason": "",
+            "refunded_atto": "0",
+        }
 
     @gl.public.write.payable
     def register_demo_package(
@@ -769,7 +802,7 @@ class SemverBond(gl.Contract):
         name: str,
         repo: str,
         policy: str,
-    ) -> str:
+    ) -> dict:
         """
         Seed a showcase entry whose control was NOT proven.
 
@@ -782,41 +815,47 @@ class SemverBond(gl.Contract):
         The diffs these adjudicate are still real. The claim of maintainer
         identity is the part that is staged, and it is labelled as such.
         """
+        bond = int(gl.message.value)
+        sender = gl.message.sender_address.as_hex
+
         if gl.message.sender_address != self.owner:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} owner only")
+            return self._reject_bond(sender, bond, "owner only")
 
         ecosystem = ecosystem.strip().lower()
         if ecosystem not in ECOSYSTEMS:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} unsupported ecosystem")
+            return self._reject_bond(sender, bond, "unsupported ecosystem")
 
         name = name.strip()
         if not name:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} package name required")
+            return self._reject_bond(sender, bond, "package name required")
 
         repo = _clean_repo(repo)
         if repo.count("/") != 1 or repo.startswith("/") or repo.endswith("/"):
-            raise gl.vm.UserError(f"{ERR_EXPECTED} repo must be 'owner/name'")
+            return self._reject_bond(sender, bond, "repo must be 'owner/name'")
 
         policy = policy.strip()
         if len(policy) < 60:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} policy too short to be enforceable")
+            return self._reject_bond(sender, bond, "policy too short to be enforceable")
 
-        bond = int(gl.message.value)
         if bond < MIN_BOND_ATTO:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} bond below minimum")
+            return self._reject_bond(sender, bond, "bond below minimum")
 
         package_id = f"{ecosystem}:{name}"
         if package_id in self.packages:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} package already registered")
+            return self._reject_bond(sender, bond, "package already registered")
 
-        graded = self._grade_policy(policy)
+        try:
+            graded = self._grade_policy(policy)
+        except gl.vm.UserError as err:
+            message = str(getattr(err, "message", err))
+            return self._reject_bond(sender, bond, f"grading failed: {message}")
 
         self.packages[package_id] = Package(
             package_id=package_id,
             ecosystem=ecosystem,
             name=name,
             repo=repo,
-            maintainer=gl.message.sender_address.as_hex,
+            maintainer=sender,
             policy=policy,
             policy_version=u256(1),
             policy_strength=u256(graded["strength"]),
@@ -834,7 +873,12 @@ class SemverBond(gl.Contract):
         self.package_ids.append(package_id)
         self.total_bonded_atto = u256(int(self.total_bonded_atto) + bond)
         self.total_locked_atto = u256(int(self.total_locked_atto) + bond)
-        return package_id
+        return {
+            "accepted": True,
+            "package_id": package_id,
+            "reason": "",
+            "refunded_atto": "0",
+        }
 
     @gl.public.write
     def update_policy(self, package_id: str, policy: str) -> None:
@@ -861,19 +905,36 @@ class SemverBond(gl.Contract):
         package.policy_note = graded["note"]
 
     @gl.public.write.payable
-    def top_up_bond(self, package_id: str) -> None:
-        """Add native value to an existing bond."""
-        package = self._require_package(package_id)
-        self._require_maintainer(package)
+    def top_up_bond(self, package_id: str) -> dict:
+        """
+        Add native value to an existing bond.
 
+        Payable, so it refunds rather than reverting for the same reason
+        every other payable method here does.
+        """
         amount = int(gl.message.value)
+        sender = gl.message.sender_address.as_hex
+
+        key = package_id.strip()
+        if key not in self.packages:
+            return self._reject_bond(sender, amount, "unknown package")
+
+        package = self.packages[key]
+        if sender.lower() != str(package.maintainer).lower():
+            return self._reject_bond(sender, amount, "only the maintainer")
         if amount <= 0:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} send value to top up")
+            return self._reject_bond(sender, amount, "send value to top up")
 
         package.bond_atto = u256(int(package.bond_atto) + amount)
         package.active = True
         self.total_bonded_atto = u256(int(self.total_bonded_atto) + amount)
         self.total_locked_atto = u256(int(self.total_locked_atto) + amount)
+        return {
+            "accepted": True,
+            "package_id": key,
+            "reason": "",
+            "refunded_atto": "0",
+        }
 
     @gl.public.write.payable
     def file_claim(
@@ -882,50 +943,80 @@ class SemverBond(gl.Contract):
         base_ref: str,
         head_ref: str,
         breakage: str,
-    ) -> u256:
-        """Allege that a release violated the package's own policy."""
-        package = self._require_package(package_id)
+    ) -> dict:
+        """
+        Allege that a release violated the package's own policy.
+
+        Never raises. A rollback would keep the stake, so every rejection
+        refunds the full attached value, writes nothing, and comes back as
+        `accepted: false` with a reason.
+        """
+        stake = int(gl.message.value)
+        claimant = gl.message.sender_address.as_hex
+
+        # ---- deterministic validation, before anything is written ----
+        key = package_id.strip()
+        if key not in self.packages:
+            return self._reject_filing(claimant, stake, "unknown package")
+
+        package = self.packages[key]
         if not package.active:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} package is not active")
+            return self._reject_filing(claimant, stake, "package is not active")
 
         base = _clean_ref(base_ref)
         head = _clean_ref(head_ref)
         if not base or not head:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} both refs are required")
+            return self._reject_filing(claimant, stake, "both refs are required")
         if base == head:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} refs must differ")
+            return self._reject_filing(claimant, stake, "refs must differ")
 
         breakage = breakage.strip()
         if len(breakage) < 20:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} describe what actually broke")
+            return self._reject_filing(
+                claimant, stake, "describe what actually broke"
+            )
 
-        stake = int(gl.message.value)
         if stake < MIN_STAKE_ATTO:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} stake below minimum")
+            return self._reject_filing(claimant, stake, "stake below minimum")
 
-        claimant = gl.message.sender_address.as_hex
         if claimant.lower() == str(package.maintainer).lower():
-            raise gl.vm.UserError(f"{ERR_EXPECTED} maintainer cannot claim on self")
+            return self._reject_filing(
+                claimant, stake, "maintainer cannot claim on self"
+            )
 
-        # Pin the evidence. Tags move; commits do not. Resolving here means
-        # the compare fetched at adjudication is the compare that existed
-        # when the claim was filed, whatever happens to the tags meanwhile.
+        # ---- pinning, which needs the network and so can fail ----
+        #
+        # Wrapped because a transient GitHub failure here would otherwise
+        # propagate out of the eq_principle and revert the whole call, which
+        # is precisely the path that strands the stake.
         repo = str(package.repo)
-        base_sha = self._resolve_sha(repo, base)
-        head_sha = self._resolve_sha(repo, head)
+        try:
+            base_sha = self._resolve_sha(repo, base)
+            head_sha = self._resolve_sha(repo, head)
+        except gl.vm.UserError as err:
+            message = str(getattr(err, "message", err))
+            return self._reject_filing(claimant, stake, f"ref lookup failed: {message}")
+
         if base_sha == head_sha:
-            raise gl.vm.UserError(f"{ERR_EXPECTED} both refs resolve to the same commit")
+            return self._reject_filing(
+                claimant, stake, "both refs resolve to the same commit"
+            )
 
-        # Pin the rule. A verdict has to be judged against the policy that
-        # was in force when the claim was made, not whatever the maintainer
-        # rewrites it to afterwards.
-        policy_snapshot = str(package.policy)
-        policy_version = u256(int(package.policy_version))
+        # One dispute, one claim. The fingerprint is the pinned commits, not
+        # the tag names, so re-filing under an alias for the same commit is
+        # still a duplicate.
+        fingerprint = f"{key}|{base_sha}|{head_sha}|{claimant.lower()}"
+        if fingerprint in self.claim_keys:
+            existing = int(self.claim_keys[fingerprint])
+            return self._reject_filing(
+                claimant, stake, f"duplicate of claim #{existing}"
+            )
 
+        # ---- accepted: everything below this line succeeds ----
         claim_id = u256(int(self.next_claim_id))
         self.claims[claim_id] = Claim(
             claim_id=claim_id,
-            package_id=package_id,
+            package_id=key,
             base_ref=base,
             head_ref=head,
             breakage=_clip(breakage, 1200),
@@ -940,17 +1031,24 @@ class SemverBond(gl.Contract):
             payout_atto=u256(0),
             files_seen=u256(0),
             commits_seen=u256(0),
-            policy_snapshot=policy_snapshot,
-            policy_version_at_filing=policy_version,
+            policy_snapshot=str(package.policy),
+            policy_version_at_filing=u256(int(package.policy_version)),
             base_sha=base_sha,
             head_sha=head_sha,
         )
         self.claim_ids.append(claim_id)
+        self.claim_keys[fingerprint] = claim_id
         self.next_claim_id = u256(int(self.next_claim_id) + 1)
         package.claims_total = u256(int(package.claims_total) + 1)
         # The stake is custodied from here until adjudication assigns it.
         self.total_locked_atto = u256(int(self.total_locked_atto) + stake)
-        return claim_id
+
+        return {
+            "accepted": True,
+            "claim_id": int(claim_id),
+            "reason": "",
+            "refunded_atto": "0",
+        }
 
     @gl.public.write
     def adjudicate(self, claim_id: u256) -> str:
@@ -1070,6 +1168,57 @@ class SemverBond(gl.Contract):
         return str(amount)
 
     # ----------------------------------------------------------------- views
+
+    @gl.public.view
+    def preflight_claim(
+        self,
+        package_id: str,
+        base_ref: str,
+        head_ref: str,
+        breakage: str,
+        stake_atto: str,
+    ) -> dict:
+        """
+        Would this claim be accepted? Free, and answers before any value moves.
+
+        Runs the deterministic half of file_claim's validation so a caller
+        can be told what is wrong without spending a transaction to find
+        out. It deliberately does not resolve refs: that needs the network,
+        and a view should not depend on GitHub being reachable. The two
+        checks it cannot make here, refs landing on the same commit and a
+        duplicate of an existing claim, are still enforced in file_claim,
+        which refunds rather than reverting.
+        """
+        key = package_id.strip()
+        if key not in self.packages:
+            return {"ok": False, "reason": "unknown package"}
+
+        package = self.packages[key]
+        if not package.active:
+            return {"ok": False, "reason": "package is not active"}
+
+        base = _clean_ref(base_ref)
+        head = _clean_ref(head_ref)
+        if not base or not head:
+            return {"ok": False, "reason": "both refs are required"}
+        if base == head:
+            return {"ok": False, "reason": "refs must differ"}
+
+        if len(breakage.strip()) < 20:
+            return {"ok": False, "reason": "describe what actually broke"}
+
+        try:
+            stake = int(stake_atto)
+        except ValueError:
+            return {"ok": False, "reason": "stake must be a number"}
+        if stake < MIN_STAKE_ATTO:
+            return {"ok": False, "reason": "stake below minimum"}
+
+        caller = gl.message.sender_address.as_hex
+        if caller.lower() == str(package.maintainer).lower():
+            return {"ok": False, "reason": "maintainer cannot claim on self"}
+
+        return {"ok": True, "reason": ""}
 
     @gl.public.view
     def get_solvency(self) -> dict:
@@ -1482,6 +1631,39 @@ class SemverBond(gl.Contract):
     def _require_maintainer(self, package: Package) -> None:
         if gl.message.sender_address.as_hex.lower() != str(package.maintainer).lower():
             raise gl.vm.UserError(f"{ERR_EXPECTED} only the maintainer may do that")
+
+    def _refund(self, to_hex: str, amount: int) -> None:
+        """
+        Hand back the value attached to a call that will not be honoured.
+
+        Used instead of raising, because a rollback keeps the value. Must be
+        called on every failure path of a payable method, before returning.
+        """
+        if amount <= 0:
+            return
+        gl.get_contract_at(Address(to_hex)).emit_transfer(
+            value=u256(amount), on="finalized"
+        )
+
+    def _reject_bond(self, sender: str, amount: int, reason: str) -> dict:
+        """Refund a registration or top-up that will not be honoured."""
+        self._refund(sender, amount)
+        return {
+            "accepted": False,
+            "package_id": "",
+            "reason": reason,
+            "refunded_atto": str(amount),
+        }
+
+    def _reject_filing(self, claimant: str, stake: int, reason: str) -> dict:
+        """Refund, write nothing, and report why. Never raises."""
+        self._refund(claimant, stake)
+        return {
+            "accepted": False,
+            "claim_id": 0,
+            "reason": reason,
+            "refunded_atto": str(stake),
+        }
 
     def _credit(self, address: str, amount: int) -> None:
         self.credits[address] = u256(int(self.credits.get(address, u256(0))) + amount)

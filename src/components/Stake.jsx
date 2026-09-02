@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { gsap, revealHeading, revealBlocks } from "../lib/motion";
-import { registerPackage, fileClaim } from "../lib/contract";
+import {
+  registerPackage,
+  fileClaim,
+  preflightClaim,
+  confirmClaimLanded,
+} from "../lib/contract";
 import { useWallet } from "../wallet/WalletProvider";
 import { STAGE_COPY } from "../lib/format";
 
@@ -88,19 +93,54 @@ function useSubmit(onDone) {
   const [error, setError] = useState(null);
   const [done, setDone] = useState(null);
 
-  const submit = async (action) => {
+  // A ref, not the busy state, because state updates are async: two fast
+  // clicks can both read busy === false and both submit. This closes the
+  // window that a disabled button alone leaves open.
+  const inFlight = useRef(false);
+
+  const submit = async (action, { preflight, confirm } = {}) => {
+    if (inFlight.current) return;
     const client = getClient();
     if (!client) return;
+
+    inFlight.current = true;
     setBusy(true);
     setError(null);
     setDone(null);
     try {
+      // Ask first where we can. A refused filing still finalizes as a
+      // successful transaction, so without this the user would pay to be
+      // told nothing happened.
+      if (preflight) {
+        setStage("checking");
+        const verdict = await preflight(client);
+        if (verdict && verdict.ok === false) {
+          setError(`Rejected before sending: ${verdict.reason}`);
+          return;
+        }
+      }
+
       const { hash } = await action(client, ({ stage: s }) => setStage(s));
+
+      // Finalized is not the same as accepted. A refused filing refunds and
+      // finalizes successfully, so confirm what actually happened before
+      // telling anyone it worked.
+      if (confirm) {
+        setStage("confirming");
+        const outcome = await confirm(client);
+        if (outcome && outcome.ok === false) {
+          setError(`Transaction finalized, but no claim was filed: ${outcome.reason}`);
+          await onDone?.();
+          return;
+        }
+      }
+
       setDone(hash);
       await onDone?.();
     } catch (err) {
       setError(err?.message ?? "Transaction failed");
     } finally {
+      inFlight.current = false;
       setBusy(false);
       setStage(null);
     }
@@ -121,7 +161,7 @@ function Status({ busy, stage, error, done }) {
   if (done) {
     return (
       <p className="form__status form__status--ok">
-        Finalized · <span className="mono">{done.slice(0, 18)}…</span>
+        Finalized and accepted · <span className="mono">{done.slice(0, 18)}…</span>
       </p>
     );
   }
@@ -163,7 +203,10 @@ function ClaimForm({ packages, preselect, onDone }) {
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
-        submit((client, onStage) => fileClaim(client, form, onStage));
+        submit((client, onStage) => fileClaim(client, form, onStage), {
+          preflight: (client) => preflightClaim(client, form),
+          confirm: (client) => confirmClaimLanded(client, form),
+        });
       }}
     >
       <p className="form__lede">

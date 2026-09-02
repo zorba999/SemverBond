@@ -8,7 +8,7 @@ read the policy, fetch the real diff, and decide, with the bond and the
 maintainer's public reliability score both moving on the outcome.
 
 Live on **GenLayer StudioNet** · contract
-[`0xc342a3fB53117eC8E925f171c7Cf9de3B96aD9Ba`](https://explorer-studio.genlayer.com/address/0xc342a3fB53117eC8E925f171c7Cf9de3B96aD9Ba)
+[`0xacE9d5f1bBF731E3e853729a4c90fe14a3FA7133`](https://explorer-studio.genlayer.com/address/0xacE9d5f1bBF731E3e853729a4c90fe14a3FA7133)
 
 > ### Value-backed settlement
 >
@@ -26,6 +26,47 @@ Live on **GenLayer StudioNet** · contract
 > `get_solvency` returns both sides, and `npm run verify:solvency` checks
 > them against the RPC balance. These are StudioNet testnet tokens, which is
 > why the amounts are fractions of a GEN rather than round numbers.
+
+## Payable methods never raise
+
+A reverted GenVM transaction does **not** return the value attached to it.
+The rollback undoes storage; the native value stays with the contract. So a
+`raise` inside a payable method silently confiscates the caller's money and
+leaves the contract holding value it owes to nobody.
+
+This was measured, not assumed. Filing a claim against a package that does
+not exist rolled back with `[EXPECTED] unknown package` and still moved
+0.005 GEN from the caller to the contract, with `owed` unchanged:
+
+```
+result  {"status":"rollback","payload":"[EXPECTED] unknown package"}
+contract balance  +0.005 GEN     owed  +0
+claimant balance  -0.005 GEN
+```
+
+So every payable entry point validates into a **reason string** instead of
+raising. On failure it refunds the full amount with `emit_transfer`, writes
+no claim, no bond and no accounting entry, and returns `accepted: false`
+with the reason. The transaction succeeds; the rejection is data.
+
+Non-payable methods still raise, because there is nothing to strand. A
+static check in the test suite asserts no `raise` is reachable from any
+payable entry point.
+
+### Finalized is not accepted
+
+Because a refused filing now finalizes *successfully*, the UI cannot treat
+finalization as success. Filing therefore goes through three phases:
+
+1. **preflight** (`preflight_claim`, a free view) rejects the common
+   mistakes before any value moves, so the user is not charged to be told
+   the package name was wrong.
+2. **submit**, guarded by a ref rather than the busy flag, because two fast
+   clicks can both read `busy === false` before React re-renders.
+3. **confirm**, which reads the claim list back. Two refusals cannot be
+   caught by preflight, since both need the network: refs resolving to the
+   same commit, and duplicates. Those finalize successfully having filed
+   nothing, and the UI says so instead of showing a green tick.
 
 ---
 
@@ -131,6 +172,7 @@ contracts/semver_bond.py     the intelligent contract (Python / GenVM)
 tests/direct/                35 tests, no server, ~1s
 scripts/deploy.mjs           deploy to StudioNet
 scripts/verify-solvency.mjs  check custody against obligations on chain
+scripts/demonstrate.mjs      the two live end-to-end proofs
 scripts/seed.mjs             register 4 packages, file 3 claims
 scripts/adjudicate.mjs       push claims through consensus
 src/wallet/                  the wallet adapter (burner + MetaMask)
@@ -227,6 +269,12 @@ npm run seed        # register 4 packages + file 3 claims
 npm run adjudicate all
 ```
 
+Prove both paths end to end against the deployed contract:
+
+```bash
+npm run demonstrate
+```
+
 ```bash
 npm run dev
 ```
@@ -253,6 +301,7 @@ mocked. No server, no Docker, about a second.
 | `test_settlement.py` | conservation: value changes owner, never appears. Bond floors, stake custody, upheld and rejected settlement, withdraw discharging exactly once, payout never exceeding the bond. |
 | `test_binding.py` | the guarantees a verdict rests on: SHA and policy pinning, a rewritten policy failing to reach a filed claim, both halves of the identity proof, and the claim rules. |
 | `test_evidence.py` | the pure selection helpers: identifier extraction, relevance ranking, and hunk selection recovering a change a head clip would lose. |
+| `test_atomic_filing.py` | every rejection path, each asserting the call was refused, the full amount was refunded, and the books did not move: unknown package, self-claim, bad refs, same-commit refs, dust stake, short breakage, duplicates, ref-lookup failure, duplicate and unauthorised registration, stranger top-up, failed adjudication, and the full claim-to-withdrawal path. |
 
 Two things worth knowing about what these can and cannot show.
 

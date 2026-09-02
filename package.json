@@ -14,7 +14,8 @@
     "adjudicate": "node scripts/adjudicate.mjs",
     "test": "pytest",
     "test:contract": "pytest tests/direct -v",
-    "verify:solvency": "node scripts/verify-solvency.mjs"
+    "verify:solvency": "node scripts/verify-solvency.mjs",
+    "demonstrate": "node scripts/demonstrate.mjs"
   },
   "dependencies": {
     "genlayer-js": "1.1.8",
