@@ -13,8 +13,9 @@ Live on **GenLayer StudioNet** · contract
 > ### Value-backed settlement
 >
 > Bonds and stakes are **native GEN sent with the call**. `register_package`
-> and `file_claim` are payable and the contract custodies the value;
-> `withdraw` transfers it back out with `emit_transfer`.
+> and `file_claim` are payable and the contract custodies the value.
+> `withdraw` is the only way it leaves again, and it goes out over the EVM
+> interface, for the reason set out below.
 >
 > Settlement only ever moves that value between two owners, the package bond
 > and a claimant's withdrawable balance, so the contract cannot mint:
