@@ -8,7 +8,7 @@ read the policy, fetch the real diff, and decide, with the bond and the
 maintainer's public reliability score both moving on the outcome.
 
 Live on **GenLayer StudioNet** · contract
-[`0xacE9d5f1bBF731E3e853729a4c90fe14a3FA7133`](https://explorer-studio.genlayer.com/address/0xacE9d5f1bBF731E3e853729a4c90fe14a3FA7133)
+[`0x0F1cc9D90d68869eaA4D021389520d371c3Fe4e7`](https://explorer-studio.genlayer.com/address/0x0F1cc9D90d68869eaA4D021389520d371c3Fe4e7)
 
 > ### Value-backed settlement
 >
@@ -45,13 +45,55 @@ claimant balance  -0.005 GEN
 ```
 
 So every payable entry point validates into a **reason string** instead of
-raising. On failure it refunds the full amount with `emit_transfer`, writes
-no claim, no bond and no accounting entry, and returns `accepted: false`
-with the reason. The transaction succeeds; the rejection is data.
+raising. On failure it writes no claim and no bond, credits the full amount
+back, and returns `accepted: false` with the reason. The transaction
+succeeds; the rejection is data.
 
 Non-payable methods still raise, because there is nothing to strand. A
 static check in the test suite asserts no `raise` is reachable from any
 payable entry point.
+
+### Only one transfer path reaches a wallet
+
+There are two ways to send value out, and the obvious one does not work.
+
+`gl.get_contract_at(addr).emit_transfer()` resolves the recipient as a GenVM
+contract. Paying a plain wallet that way fails the **triggered** message
+with `Contract <addr> not found`, *after* the calling transaction has
+already reported SUCCESS. The money never arrives and nothing surfaces the
+failure. Both paths were measured on StudioNet with the same 0.003 GEN:
+
+| Path | Triggered tx | Caller refunded |
+|---|---|---|
+| `get_contract_at().emit_transfer` | `status=5 ERROR "Contract … not found"` | **no, 0.003 GEN lost** |
+| `gl.evm.contract_interface` | `status=7 FINALIZED` | **yes, net 0** |
+
+The EVM interface sends with empty calldata, which is a plain native
+transfer. It is now the only way value leaves this contract, and `withdraw`
+is the only place that does it.
+
+### A rejection credits, it does not send
+
+Even with a working transfer, sending on the rejection path would put an
+outbound message on the failure path, where a second failure would again be
+invisible. So a refused call **credits** instead. The refund is owed from
+the moment it is recorded, which keeps `custodied == owed` true, and the
+caller collects it through `withdraw`. A payout that does bounce returns to
+`__on_errored_message__` and is recorded as `returned_failed_atto` rather
+than silently inflating the surplus.
+
+This is why the contract returns `refund_credited_atto` and not
+`refunded_atto`: nothing should be called a refund until the recipient's
+balance has moved.
+
+```bash
+npm run demonstrate:refunds
+```
+
+drives all eight rejection conditions on StudioNet and prints, for each, the
+finalized hash, the execution result, and the claimant and contract balances
+either side, then collects the accumulated credits and checks the wallet
+actually received them.
 
 ### Finalized is not accepted
 
@@ -67,6 +109,18 @@ finalization as success. Filing therefore goes through three phases:
    caught by preflight, since both need the network: refs resolving to the
    same commit, and duplicates. Those finalize successfully having filed
    nothing, and the UI says so instead of showing a green tick.
+
+The UI distinguishes three outcomes that are easy to conflate:
+
+| Outcome | What it says |
+|---|---|
+| Finalized, execution failed | "execution failed (ERROR). Nothing was recorded." |
+| Finalized, executed, refused | "Not filed… credited back, **not** sent", with a Collect button |
+| Finalized, executed, accepted | "Finalized, executed and accepted" |
+
+Collecting polls the recipient's balance and only reports "Refunded" once it
+has actually moved, because `withdraw` emits the payout as a separate
+transaction and its own finalization proves nothing.
 
 ---
 
@@ -173,6 +227,7 @@ tests/direct/                35 tests, no server, ~1s
 scripts/deploy.mjs           deploy to StudioNet
 scripts/verify-solvency.mjs  check custody against obligations on chain
 scripts/demonstrate.mjs      the two live end-to-end proofs
+scripts/demonstrate-refunds.mjs  every rejection condition, with balances
 scripts/seed.mjs             register 4 packages, file 3 claims
 scripts/adjudicate.mjs       push claims through consensus
 src/wallet/                  the wallet adapter (burner + MetaMask)

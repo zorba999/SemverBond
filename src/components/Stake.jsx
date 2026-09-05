@@ -5,6 +5,8 @@ import {
   fileClaim,
   preflightClaim,
   confirmClaimLanded,
+  collectRefund,
+  fromAtto,
 } from "../lib/contract";
 import { useWallet } from "../wallet/WalletProvider";
 import { STAGE_COPY } from "../lib/format";
@@ -92,6 +94,11 @@ function useSubmit(onDone) {
   const [stage, setStage] = useState(null);
   const [error, setError] = useState(null);
   const [done, setDone] = useState(null);
+  // A refused call that nonetheless succeeded: the money is credited back
+  // but has NOT been sent. Kept apart from `error` so the UI can offer the
+  // one action that turns it into an actual refund.
+  const [refused, setRefused] = useState(null);
+  const [collected, setCollected] = useState(null);
 
   // A ref, not the busy state, because state updates are async: two fast
   // clicks can both read busy === false and both submit. This closes the
@@ -107,6 +114,8 @@ function useSubmit(onDone) {
     setBusy(true);
     setError(null);
     setDone(null);
+    setRefused(null);
+    setCollected(null);
     try {
       // Ask first where we can. A refused filing still finalizes as a
       // successful transaction, so without this the user would pay to be
@@ -115,12 +124,23 @@ function useSubmit(onDone) {
         setStage("checking");
         const verdict = await preflight(client);
         if (verdict && verdict.ok === false) {
-          setError(`Rejected before sending: ${verdict.reason}`);
+          setError(`Rejected before sending: ${verdict.reason}. Nothing was submitted, so nothing was charged.`);
           return;
         }
       }
 
-      const { hash } = await action(client, ({ stage: s }) => setStage(s));
+      const { hash, execution } = await action(client, ({ stage: s }) =>
+        setStage(s),
+      );
+
+      // Finalized is not the same as executed successfully.
+      if (execution !== "SUCCESS") {
+        setError(
+          `Transaction finalized, but execution failed (${execution}). Nothing was recorded.`,
+        );
+        await onDone?.();
+        return;
+      }
 
       // Finalized is not the same as accepted. A refused filing refunds and
       // finalizes successfully, so confirm what actually happened before
@@ -129,7 +149,9 @@ function useSubmit(onDone) {
         setStage("confirming");
         const outcome = await confirm(client);
         if (outcome && outcome.ok === false) {
-          setError(`Transaction finalized, but no claim was filed: ${outcome.reason}`);
+          // Credited, not refunded. Saying "refunded" here would be a
+          // claim about the recipient's balance that nothing has checked.
+          setRefused({ reason: outcome.reason, hash });
           await onDone?.();
           return;
         }
@@ -146,10 +168,45 @@ function useSubmit(onDone) {
     }
   };
 
-  return { isConnected, busy, stage, error, done, submit };
+  /** Turn a credited refund into an actual one, and prove it landed. */
+  const collect = async (addressHex) => {
+    if (inFlight.current) return;
+    const client = getClient();
+    if (!client) return;
+
+    inFlight.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const { received } = await collectRefund(client, addressHex, ({ stage: s }) =>
+        setStage(s),
+      );
+      setCollected(received);
+      setRefused(null);
+      await onDone?.();
+    } catch (err) {
+      setError(err?.message ?? "Could not collect the refund");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+      setStage(null);
+    }
+  };
+
+  return {
+    isConnected,
+    busy,
+    stage,
+    error,
+    done,
+    refused,
+    collected,
+    submit,
+    collect,
+  };
 }
 
-function Status({ busy, stage, error, done }) {
+function Status({ busy, stage, error, done, refused, collected, onCollect, address }) {
   if (busy) {
     return (
       <p className="form__status form__status--busy">
@@ -158,10 +215,42 @@ function Status({ busy, stage, error, done }) {
     );
   }
   if (error) return <p className="form__status form__status--bad">{error}</p>;
+
+  if (collected !== null && collected !== undefined) {
+    return (
+      <p className="form__status form__status--ok">
+        Refunded {fromAtto(collected)} GEN. Your balance has moved.
+      </p>
+    );
+  }
+
+  if (refused) {
+    return (
+      <div className="form__status form__status--warn">
+        <p>
+          <strong>Not filed.</strong> The transaction finalized and executed
+          successfully, but the contract refused the claim: {refused.reason}
+        </p>
+        <p className="form__statusNote">
+          Your stake was <strong>credited back</strong>, not sent. It is not a
+          refund until it reaches your wallet.
+        </p>
+        <button
+          type="button"
+          className="btn btn--sm btn--acid"
+          onClick={() => onCollect?.(address)}
+        >
+          Collect it
+        </button>
+      </div>
+    );
+  }
+
   if (done) {
     return (
       <p className="form__status form__status--ok">
-        Finalized and accepted · <span className="mono">{done.slice(0, 18)}…</span>
+        Finalized, executed and accepted ·{" "}
+        <span className="mono">{done.slice(0, 18)}…</span>
       </p>
     );
   }
@@ -171,7 +260,9 @@ function Status({ busy, stage, error, done }) {
 /* ---------------------------------------------------------- claim form */
 
 function ClaimForm({ packages, preselect, onDone }) {
-  const { isConnected, busy, stage, error, done, submit } = useSubmit(onDone);
+  const { isConnected, busy, stage, error, done, refused, collected, submit, collect } =
+    useSubmit(onDone);
+  const { address } = useWallet();
   const [form, setForm] = useState({
     packageId: "",
     baseRef: "",
@@ -284,7 +375,16 @@ function ClaimForm({ packages, preselect, onDone }) {
         {busy ? (STAGE_COPY[stage] ?? "Working…") : "File the claim"}
       </button>
       {!isConnected && <p className="form__hint">Connect a wallet first.</p>}
-      <Status busy={busy} stage={stage} error={error} done={done} />
+      <Status
+        busy={busy}
+        stage={stage}
+        error={error}
+        done={done}
+        refused={refused}
+        collected={collected}
+        onCollect={collect}
+        address={address}
+      />
     </form>
   );
 }
@@ -292,7 +392,9 @@ function ClaimForm({ packages, preselect, onDone }) {
 /* ------------------------------------------------------- register form */
 
 function RegisterForm({ onDone }) {
-  const { isConnected, busy, stage, error, done, submit } = useSubmit(onDone);
+  const { isConnected, busy, stage, error, done, refused, collected, submit, collect } =
+    useSubmit(onDone);
+  const { address } = useWallet();
   const [form, setForm] = useState({
     ecosystem: "npm",
     name: "",
@@ -400,7 +502,16 @@ function RegisterForm({ onDone }) {
         Registration runs the policy grading through consensus, so it takes
         about a minute.
       </p>
-      <Status busy={busy} stage={stage} error={error} done={done} />
+      <Status
+        busy={busy}
+        stage={stage}
+        error={error}
+        done={done}
+        refused={refused}
+        collected={collected}
+        onCollect={collect}
+        address={address}
+      />
     </form>
   );
 }

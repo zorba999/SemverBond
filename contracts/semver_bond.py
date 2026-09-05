@@ -75,12 +75,29 @@ rolled back with "[EXPECTED] unknown package", and still moved 0.005 GEN
 from the caller to the contract, with `owed` unchanged.
 
 So every payable entry point here validates into a REASON STRING instead of
-raising. On failure it refunds the full attached amount with emit_transfer,
-writes no claim, no bond and no accounting entry, and returns
-`accepted: false` with the reason. The transaction succeeds; the rejection
-is data, not a revert.
+raising. On failure it writes no claim and no bond, CREDITS the full
+attached amount back to the caller, and returns `accepted: false` with the
+reason. The transaction succeeds; the rejection is data, not a revert.
 
 Non-payable methods still raise, because there is nothing to strand.
+
+WHY A REJECTION CREDITS INSTEAD OF SENDING
+-------------------------------------------
+There are two ways to move value out, and only one of them works.
+
+`gl.get_contract_at(addr).emit_transfer()` resolves the recipient as a GenVM
+contract. Paying a wallet that way fails the triggered message with
+"Contract <addr> not found" AFTER the calling transaction has already
+reported SUCCESS, so the money never arrives and nothing surfaces it. The
+EVM interface at the top of this file sends with empty calldata and does
+reach a wallet. Both were measured on StudioNet.
+
+Even with a working transfer, sending on the rejection path puts an outbound
+message on the failure path, where a second failure would again be invisible.
+So a rejection CREDITS instead: the refund is owed from the moment it is
+recorded, keeps `custodied == owed` true, and the caller collects it through
+withdraw(), the single place value leaves this contract. A payout that does
+bounce returns to __on_errored_message__ and is recorded rather than lost.
 
 """
 
@@ -88,6 +105,29 @@ from genlayer import *
 
 import json
 from dataclasses import dataclass
+
+
+@gl.evm.contract_interface
+class Payee:
+    """
+    A recipient address treated as an EVM account rather than a GenVM one.
+
+    `gl.get_contract_at(addr).emit_transfer()` resolves the recipient as a
+    GenVM contract. Paying a plain wallet that way fails the triggered
+    message with "Contract <addr> not found" while the calling transaction
+    still reports SUCCESS, so the value never arrives and nothing surfaces
+    the failure. Measured on StudioNet, both for refunds and for withdraw.
+
+    This interface sends through EthSend with empty calldata, which is a
+    plain native transfer and does reach a wallet. It is the only way value
+    leaves this contract.
+    """
+
+    class View:
+        pass
+
+    class Write:
+        pass
 
 
 # --------------------------------------------------------------------------
@@ -695,6 +735,8 @@ class SemverBond(gl.Contract):
     # Live obligations, so solvency can be checked without walking storage.
     total_locked_atto: u256  # value currently sitting in package bonds
     total_credited_atto: u256  # value settled to claimants, not yet withdrawn
+    total_refunded_atto: u256  # cumulative refunds credited to rejected callers
+    returned_atto: u256  # value from outbound transfers that came back failed
 
     def __init__(self):
         self.owner = gl.message.sender_address
@@ -704,6 +746,8 @@ class SemverBond(gl.Contract):
         self.total_upheld = u256(0)
         self.total_locked_atto = u256(0)
         self.total_credited_atto = u256(0)
+        self.total_refunded_atto = u256(0)
+        self.returned_atto = u256(0)
 
     # ---------------------------------------------------------------- writes
 
@@ -792,7 +836,8 @@ class SemverBond(gl.Contract):
             "accepted": True,
             "package_id": package_id,
             "reason": "",
-            "refunded_atto": "0",
+            "refund_credited_atto": "0",
+            "collect_with": "",
         }
 
     @gl.public.write.payable
@@ -877,7 +922,8 @@ class SemverBond(gl.Contract):
             "accepted": True,
             "package_id": package_id,
             "reason": "",
-            "refunded_atto": "0",
+            "refund_credited_atto": "0",
+            "collect_with": "",
         }
 
     @gl.public.write
@@ -933,7 +979,8 @@ class SemverBond(gl.Contract):
             "accepted": True,
             "package_id": key,
             "reason": "",
-            "refunded_atto": "0",
+            "refund_credited_atto": "0",
+            "collect_with": "",
         }
 
     @gl.public.write.payable
@@ -1047,7 +1094,8 @@ class SemverBond(gl.Contract):
             "accepted": True,
             "claim_id": int(claim_id),
             "reason": "",
-            "refunded_atto": "0",
+            "refund_credited_atto": "0",
+            "collect_with": "",
         }
 
     @gl.public.write
@@ -1162,12 +1210,26 @@ class SemverBond(gl.Contract):
         self.credits[who] = u256(0)
         self.total_credited_atto = u256(int(self.total_credited_atto) - amount)
 
-        gl.get_contract_at(gl.message.sender_address).emit_transfer(
-            value=u256(amount), on="finalized"
-        )
+        # The EVM path, not gl.get_contract_at: the GenVM one resolves the
+        # recipient as a contract and fails with "Contract <addr> not found"
+        # for a wallet, after this call has already reported SUCCESS.
+        Payee(gl.message.sender_address).emit_transfer(value=u256(amount))
         return str(amount)
 
     # ----------------------------------------------------------------- views
+
+    @gl.public.write.payable
+    def __on_errored_message__(self) -> None:
+        """
+        Catch value from an outbound transfer that failed.
+
+        A payout is emitted as its own message, so it can fail after this
+        contract has already reported success. When it does, the value comes
+        back here. Recording it keeps the books honest: it is held but owed
+        to nobody, which shows up as a surplus in get_solvency rather than
+        quietly breaking the invariant.
+        """
+        self.returned_atto = u256(int(self.returned_atto) + int(gl.message.value))
 
     @gl.public.view
     def preflight_claim(
@@ -1232,11 +1294,16 @@ class SemverBond(gl.Contract):
         locked = int(self.total_locked_atto)
         credited = int(self.total_credited_atto)
         held = int(gl.get_contract_at(gl.message.contract_address).balance)
+        returned = int(self.returned_atto)
         return {
             "custodied_atto": str(held),
             "owed_atto": str(locked + credited),
             "locked_in_bonds_atto": str(locked),
             "owed_to_claimants_atto": str(credited),
+            "refunded_to_date_atto": str(int(self.total_refunded_atto)),
+            # Value from payouts that bounced. Held, owed to nobody, and
+            # visible rather than silently inflating the surplus.
+            "returned_failed_atto": str(returned),
             "solvent": held >= locked + credited,
             "accounting": ACCOUNTING_MODEL,
         }
@@ -1634,16 +1701,23 @@ class SemverBond(gl.Contract):
 
     def _refund(self, to_hex: str, amount: int) -> None:
         """
-        Hand back the value attached to a call that will not be honoured.
+        Make the value attached to a refused call collectable.
 
-        Used instead of raising, because a rollback keeps the value. Must be
-        called on every failure path of a payable method, before returning.
+        This CREDITS rather than transfers. Sending straight back would put
+        an outbound message on the rejection path, and a message that fails
+        after the call has already reported SUCCESS is exactly how a refund
+        goes missing without anything saying so.
+
+        Crediting keeps the refund inside the invariant: it is owed from the
+        moment it is recorded, so `custodied` still equals `owed`, and the
+        claimant collects it with withdraw() through the one payout path
+        this contract has.
         """
         if amount <= 0:
             return
-        gl.get_contract_at(Address(to_hex)).emit_transfer(
-            value=u256(amount), on="finalized"
-        )
+        self._credit(to_hex, amount)
+        self.total_credited_atto = u256(int(self.total_credited_atto) + amount)
+        self.total_refunded_atto = u256(int(self.total_refunded_atto) + amount)
 
     def _reject_bond(self, sender: str, amount: int, reason: str) -> dict:
         """Refund a registration or top-up that will not be honoured."""
@@ -1652,7 +1726,8 @@ class SemverBond(gl.Contract):
             "accepted": False,
             "package_id": "",
             "reason": reason,
-            "refunded_atto": str(amount),
+            "refund_credited_atto": str(amount),
+            "collect_with": "withdraw" if amount > 0 else "",
         }
 
     def _reject_filing(self, claimant: str, stake: int, reason: str) -> dict:
@@ -1662,7 +1737,10 @@ class SemverBond(gl.Contract):
             "accepted": False,
             "claim_id": 0,
             "reason": reason,
-            "refunded_atto": str(stake),
+            # Credited, not sent. Collect it with withdraw(); nothing here
+            # should be reported as refunded until that lands.
+            "refund_credited_atto": str(stake),
+            "collect_with": "withdraw" if stake > 0 else "",
         }
 
     def _credit(self, address: str, amount: int) -> None:

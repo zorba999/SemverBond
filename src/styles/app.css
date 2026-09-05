@@ -1136,3 +1136,23 @@
 .hero__disclaimer strong {
   color: var(--ink);
 }
+
+/* A call that finalized and executed successfully but was refused by the
+   contract. Not an error and not a success: the money is credited back and
+   the user has one action left to turn it into an actual refund. */
+.form__status--warn {
+  border: 1px solid var(--warn);
+  border-left-width: 3px;
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--ink);
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
+}
+.form__statusNote {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin: 0;
+}

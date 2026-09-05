@@ -104,8 +104,46 @@ async function write(client, functionName, args, onStage, value = 0n) {
     retries: 100,
   });
 
-  onStage?.({ stage: "finalized", hash, receipt });
-  return { hash, receipt };
+  // Finalization and execution are different things. A call can finalize
+  // and still have failed, and on this contract a call can finalize, have
+  // succeeded, and still have refused what you asked for.
+  const leader = receipt?.consensus_data?.leader_receipt?.[0];
+  const execution = leader?.execution_result ?? "UNKNOWN";
+
+  onStage?.({ stage: "finalized", hash, receipt, execution });
+  return { hash, receipt, execution };
+}
+
+/**
+ * Collect credited value, and do not call it refunded until it lands.
+ *
+ * withdraw() emits the transfer as a separate transaction, so the withdraw
+ * call finalizing proves nothing about whether the money arrived. This polls
+ * the recipient's balance and only resolves once it has actually moved.
+ */
+export async function collectRefund(client, addressHex, onStage) {
+  const before = await client.getBalance({ address: addressHex });
+  const owedBefore = BigInt((await getCredits(client, addressHex)) ?? 0);
+  if (owedBefore === 0n) return { received: 0n, owed: 0n };
+
+  const { hash, execution } = await write(client, "withdraw", [], onStage);
+  if (execution !== "SUCCESS") {
+    throw new Error(`Withdraw finalized but execution was ${execution}`);
+  }
+
+  onStage?.({ stage: "settling", hash });
+
+  // The payout is a follow-up transaction. Watch the balance, not the call.
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const now = await client.getBalance({ address: addressHex });
+    if (now > before) {
+      return { received: now - before, owed: owedBefore, hash };
+    }
+  }
+  throw new Error(
+    "Withdraw finalized but the balance has not moved yet. The payout is a separate transaction; check again shortly.",
+  );
 }
 
 export const registerPackage = (client, form, onStage) =>

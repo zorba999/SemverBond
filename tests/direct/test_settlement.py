@@ -72,11 +72,11 @@ def test_bond_below_minimum_is_refunded(direct_vm, direct_deploy, direct_alice):
     result = contract.register_package("npm", "widget", REPO, POLICY)
     direct_vm.value = 0
 
-    # Payable methods refund rather than revert: a rollback would keep the
-    # value. See test_atomic_filing.py for the full argument.
+    # Payable methods credit a refund rather than reverting: a rollback
+    # would keep the value. See test_atomic_filing.py for the full argument.
     assert result["accepted"] is False
     assert "bond below minimum" in result["reason"]
-    assert int(result["refunded_atto"]) == 1
+    assert int(result["refund_credited_atto"]) == 1
 
 
 def test_stake_is_custodied_on_filing(bond, direct_vm, direct_bob):
