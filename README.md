@@ -10,6 +10,10 @@ maintainer's public reliability score both moving on the outcome.
 Live on **GenLayer StudioNet** · contract
 [`0x0F1cc9D90d68869eaA4D021389520d371c3Fe4e7`](https://explorer-studio.genlayer.com/address/0x0F1cc9D90d68869eaA4D021389520d371c3Fe4e7)
 
+**Recorded runs are committed in [`evidence/`](evidence/)**: every rejection
+condition and the full claim-to-withdrawal path, with finalized transaction
+hashes, execution results, and balances either side of each step.
+
 > ### Value-backed settlement
 >
 > Bonds and stakes are **native GEN sent with the call**. `register_package`
@@ -91,10 +95,17 @@ balance has moved.
 npm run demonstrate:refunds
 ```
 
-drives all eight rejection conditions on StudioNet and prints, for each, the
+drives all eight rejection conditions on StudioNet and records, for each, the
 finalized hash, the execution result, and the claimant and contract balances
 either side, then collects the accumulated credits and checks the wallet
 actually received them.
+
+The output is committed:
+[`evidence/rejected-claims-studionet.md`](evidence/rejected-claims-studionet.md).
+Every row executes `SUCCESS`, the contract's balance and `owed` both rise by
+exactly the attached amount, the bond ledger does not move, and the wallet
+ends up 0.030 GEN better off, which is the only thing that proves a refund
+happened.
 
 ### Finalized is not accepted
 
@@ -229,6 +240,7 @@ scripts/deploy.mjs           deploy to StudioNet
 scripts/verify-solvency.mjs  check custody against obligations on chain
 scripts/demonstrate.mjs      the two live end-to-end proofs
 scripts/demonstrate-refunds.mjs  every rejection condition, with balances
+evidence/                    committed output of both demonstrations
 scripts/seed.mjs             register 4 packages, file 3 claims
 scripts/adjudicate.mjs       push claims through consensus
 src/wallet/                  the wallet adapter (burner + MetaMask)

@@ -12,7 +12,11 @@
  *
  * Run: npm run demonstrate
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import {
+  ROOT,
   loadDeployment,
   deployerClient,
   clientFor,
@@ -133,12 +137,13 @@ show("start", start);
 // removing a method's parameters is a major release and requires a
 // deprecation notice shipped one release earlier.
 //
-// Between these two commits register_package lost its `bond_atto`
-// parameter and file_claim lost `stake_atto`, with no such notice. The
-// claim below is filed by a different account than the maintainer, and the
-// contract fetches that diff from GitHub itself.
-const BASE = "5cfcd9210bbe92352efc3e709c4152820a5a6177";
-const HEAD = "cebe2f51b93d9f6fb35e3db149244bb54b1f1a52";
+// Between these two commits the key `refunded_atto` was renamed to
+// `refund_credited_atto` in the dicts returned by file_claim,
+// register_package and top_up_bond, with no such notice. The claim below is
+// filed by a different account than the maintainer, and the contract
+// fetches that diff from GitHub itself.
+const BASE = "e472988";
+const HEAD = "2207354";
 
 const filing = await submit(
   "file_claim",
@@ -146,7 +151,7 @@ const filing = await submit(
     "github:SemverBond",
     BASE,
     HEAD,
-    "register_package dropped its bond_atto parameter and file_claim dropped stake_atto between these two commits. We call both positionally, so every call site broke. The policy says reordering or removing a method's parameters is a major release and requires a deprecation notice in the README shipped at least one release earlier, and no such notice was published.",
+    "Between these two commits the returned key refunded_atto was renamed to refund_credited_atto in file_claim, register_package and top_up_bond. We read result.refunded_atto to decide whether to retry, so every call site now reads undefined and silently takes the wrong branch. The policy says removing or renaming a key in a returned dict is a major release and requires a deprecation notice in the README shipped at least one release earlier, and no such notice was published.",
   ],
   STAKE,
   "file_claim against github:SemverBond (real API break)",
@@ -228,3 +233,68 @@ for (const { label, hash } of hashes) {
 
 const final = await state();
 console.log(`\n  final: held ${gen(final.held)} · owed ${gen(final.owed)} · solvent ${final.solvent}\n`);
+
+/* ------------------------------------------------------- write evidence */
+
+// A script that could produce evidence is not evidence. Record the run.
+const raw = (v) => (Number(BigInt(v)) / 1e18).toFixed(6);
+const dir = join(ROOT, "evidence");
+mkdirSync(dir, { recursive: true });
+
+const claimantNow = await reader.getBalance({ address: account.address });
+const tx = (i) => hashes[i]?.hash ?? "n/a";
+
+const md = [
+  "# Claim-to-withdrawal evidence, StudioNet",
+  "",
+  "Produced by `npm run demonstrate`. Every hash below is a real transaction,",
+  "checkable on the explorer. All amounts are GEN.",
+  "",
+  `- Network: StudioNet (chain 61999)`,
+  `- Contract: \`${address}\``,
+  `- Claimant: \`${account.address}\``,
+  `- Recorded: ${new Date().toISOString()}`,
+  "",
+  "## 1. A refused claim moves nothing",
+  "",
+  `- tx: \`${tx(0)}\``,
+  `- contract balance: ${raw(beforeFail.held)} → ${raw(afterFail.held)}`,
+  `- owed: ${raw(beforeFail.owed)} → ${raw(afterFail.owed)}`,
+  `- solvent after: ${afterFail.solvent}`,
+  "",
+  "## 2. An upheld claim, paid out and withdrawn",
+  "",
+  "The claim is a real breach of this contract's own published policy, filed",
+  "by an account that is not the maintainer. The contract fetches the diff",
+  "from GitHub itself.",
+  "",
+  `- base commit: \`${BASE}\``,
+  `- head commit: \`${HEAD}\``,
+  "",
+  "| Step | Transaction | Contract held | Owed | Solvent |",
+  "|---|---|---|---|---|",
+  `| file claim | \`${tx(1)}\` | ${raw(funded.held)} | ${raw(funded.owed)} | ${funded.solvent} |`,
+  `| adjudicate | \`${tx(2)}\` | ${raw(settled.held)} | ${raw(settled.owed)} | ${settled.solvent} |`,
+  `| withdraw | \`${tx(3)}\` | ${raw(final.held)} | ${raw(final.owed)} | ${final.solvent} |`,
+  "",
+  `- verdict: **${claim.status} · tier ${claim.tier}**, confidence ${claim.confidence}%`,
+  `- payout: ${raw(claim.payout_atto)}`,
+  `- clause applied: ${claim.clause}`,
+  `- change relied on: ${claim.change}`,
+  `- claimant owed after the verdict: ${raw(credits)}`,
+  `- claimant balance now: ${raw(claimantNow)}`,
+  "",
+  "Adjudication moved no value in or out of the contract. It only changed",
+  "which of the two internal owners the value belonged to, which is why the",
+  "held column is unchanged between filing and the verdict.",
+  "",
+  "## Final state",
+  "",
+  `- contract balance: ${raw(final.held)}`,
+  `- owed: ${raw(final.owed)}`,
+  `- solvent: ${final.solvent}`,
+  "",
+].join("\n");
+
+writeFileSync(join(dir, "claim-to-withdrawal-studionet.md"), md, "utf-8");
+console.log("  evidence/claim-to-withdrawal-studionet.md\n");

@@ -1,18 +1,25 @@
 /**
  * StudioNet demonstration of every rejected-claim condition.
  *
- * For each one this records: the finalized transaction hash, the execution
+ * Drives each way a claim can be refused, with real value attached, and
+ * records for every one: the finalized transaction hash, the execution
  * result, the claimant's balance before and after, the contract's balance
  * before and after, and the accounting reads either side. Then it collects
- * the accumulated refunds and proves the claimant's balance actually moved.
+ * the accumulated credits and checks the wallet actually received them.
  *
- * The point is that no rejected claim can strand or retain the attached GEN.
- * A finalized transaction is never taken as proof that the refund arrived:
- * the only proof accepted here is the recipient's balance.
+ * A finalized transaction is never taken as proof that a refund arrived.
+ * The only proof accepted here is the recipient's balance.
+ *
+ * The run writes its results to evidence/, which is committed. A script
+ * that could produce evidence is not evidence; the output is.
  *
  * Run: npm run demonstrate:refunds
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import {
+  ROOT,
   loadDeployment,
   deployerClient,
   clientFor,
@@ -22,12 +29,12 @@ import {
 } from "./lib.mjs";
 
 const { address } = loadDeployment();
-const { client: reader } = deployerClient();
+const { client: reader, account: maintainerAccount } = deployerClient();
 const { client, account } = clientFor(DEMO_CLAIMANT_KEY);
 
 const STAKE = 5000000000000000n; // 0.005 GEN
 const DUST = 1n;
-const gen = (v) => `${(Number(BigInt(v)) / 1e18).toFixed(6)}`;
+const gen = (v) => (Number(BigInt(v)) / 1e18).toFixed(6);
 const rule = "  " + "─".repeat(74);
 
 const BREAKAGE =
@@ -39,44 +46,37 @@ const CONDITIONS = [
     name: "invalid package id",
     args: ["npm:definitely-not-registered", "v1.0.0", "v1.1.0", BREAKAGE],
     value: STAKE,
-    expect: "unknown package",
   },
   {
     name: "self-claim",
     args: ["github:SemverBond", "v1.0.0", "v1.1.0", BREAKAGE],
     value: STAKE,
-    expect: "cannot claim on self",
     asMaintainer: true,
   },
   {
     name: "identical refs",
     args: ["pypi:requests", "v2.31.0", "v2.31.0", BREAKAGE],
     value: STAKE,
-    expect: "refs must differ",
   },
   {
     name: "empty ref",
     args: ["pypi:requests", "", "v2.32.0", BREAKAGE],
     value: STAKE,
-    expect: "both refs are required",
   },
   {
     name: "insufficient stake",
     args: ["pypi:requests", "v2.31.0", "v2.32.0", BREAKAGE],
     value: DUST,
-    expect: "stake below minimum",
   },
   {
     name: "short breakage",
     args: ["pypi:requests", "v2.31.0", "v2.32.0", "broke"],
     value: STAKE,
-    expect: "describe what actually broke",
   },
   {
     name: "duplicate claim",
     args: ["pypi:requests", "v2.31.0", "v2.32.0", BREAKAGE],
     value: STAKE,
-    expect: "duplicate",
   },
   {
     name: "refs on one commit",
@@ -87,25 +87,23 @@ const CONDITIONS = [
       BREAKAGE,
     ],
     value: STAKE,
-    expect: "same commit",
   },
 ];
 
 async function snapshot() {
-  const [contract, claimant, sol, mine] = await Promise.all([
+  const [contract, claimant, maintainer, sol, mine] = await Promise.all([
     reader.getBalance({ address }),
     reader.getBalance({ address: account.address }),
+    reader.getBalance({ address: maintainerAccount.address }),
     read(reader, address, "get_solvency"),
     read(reader, address, "get_credits", [account.address]),
   ]);
   return {
     contract,
     claimant,
+    maintainer,
     owed: BigInt(sol.owed_atto),
     locked: BigInt(sol.locked_in_bonds_atto),
-    // Global credits cover every account. The self-claim row is signed by
-    // the maintainer, so its refund is owed to them, not to the claimant.
-    // Checking the claimant's own row is what actually proves the refund.
     credited: BigInt(sol.owed_to_claimants_atto),
     mine: BigInt(mine),
     solvent: sol.solvent,
@@ -116,11 +114,11 @@ console.log(`\n  Rejected-claim conditions on StudioNet\n${rule}`);
 console.log(`  contract  ${address}`);
 console.log(`  claimant  ${account.address}\n`);
 console.log(
-  `  ${"condition".padEnd(22)}${"exec".padEnd(9)}${"claimant Δ".padEnd(13)}${"contract Δ".padEnd(13)}credited Δ`,
+  `  ${"condition".padEnd(22)}${"exec".padEnd(9)}${"payer Δ".padEnd(13)}${"contract Δ".padEnd(13)}credited Δ`,
 );
 console.log(rule);
 
-const rows = [];
+const records = [];
 let failures = 0;
 let expectedCredits = 0n;
 
@@ -129,7 +127,7 @@ for (const c of CONDITIONS) {
 
   let hash = null;
   let exec = "?";
-  let reason = "";
+  let note = "";
   try {
     const signer = c.asMaintainer ? reader : client;
     hash = await signer.writeContract({
@@ -147,33 +145,56 @@ for (const c of CONDITIONS) {
     exec = receipt.consensus_data?.leader_receipt?.[0]?.execution_result ?? "?";
   } catch (e) {
     exec = "THREW";
-    reason = String(e).slice(0, 60);
+    note = String(e).slice(0, 80);
   }
 
   await pause(2500);
   const after = await snapshot();
 
-  const dClaimant = after.claimant - before.claimant;
+  // Whoever signed is the one whose wallet paid, and whose credit should rise.
+  const payerBefore = c.asMaintainer ? before.maintainer : before.claimant;
+  const payerAfter = c.asMaintainer ? after.maintainer : after.claimant;
+
+  const dPayer = payerAfter - payerBefore;
   const dContract = after.contract - before.contract;
   const dCredited = after.credited - before.credited;
   const dMine = after.mine - before.mine;
 
-  // A rejected claim by the maintainer is signed by the deployer, so the
-  // claimant's balance is not the one that moves for that row.
-  const payer = c.asMaintainer ? 0n : c.value;
-  const creditOk = dCredited === c.value && dMine === payer;
-  // The contract keeps the value either way; what changes is who it owes.
-  const contractOk = dContract === c.value;
-  const solventOk = after.solvent === true;
-  const ok = creditOk && contractOk && solventOk && exec === "SUCCESS";
+  const expectMine = c.asMaintainer ? 0n : c.value;
+  const ok =
+    exec === "SUCCESS" &&
+    dCredited === c.value &&
+    dMine === expectMine &&
+    dContract === c.value &&
+    after.solvent === true;
 
   if (!c.asMaintainer) expectedCredits += c.value;
   if (!ok) failures += 1;
 
   console.log(
-    `  ${(ok ? "✓ " : "✗ ") + c.name.padEnd(20)}${exec.padEnd(9)}${gen(dClaimant).padEnd(13)}${gen(dContract).padEnd(13)}${gen(dCredited)}`,
+    `  ${(ok ? "✓ " : "✗ ") + c.name.padEnd(20)}${exec.padEnd(9)}${gen(dPayer).padEnd(13)}${gen(dContract).padEnd(13)}${gen(dCredited)}`,
   );
-  rows.push({ ...c, hash, exec, dClaimant, dContract, dCredited, ok, reason });
+
+  records.push({
+    condition: c.name,
+    signer: c.asMaintainer ? "maintainer" : "claimant",
+    attached_atto: c.value.toString(),
+    tx: hash,
+    execution: exec,
+    note,
+    claimant_balance_before: before.claimant.toString(),
+    claimant_balance_after: after.claimant.toString(),
+    contract_balance_before: before.contract.toString(),
+    contract_balance_after: after.contract.toString(),
+    owed_before: before.owed.toString(),
+    owed_after: after.owed.toString(),
+    locked_before: before.locked.toString(),
+    locked_after: after.locked.toString(),
+    credited_before: before.credited.toString(),
+    credited_after: after.credited.toString(),
+    solvent_after: after.solvent,
+    passed: ok,
+  });
 }
 
 /* ------------------------------------------------- collect what is owed */
@@ -181,16 +202,11 @@ for (const c of CONDITIONS) {
 console.log(`\n${rule}\n  Collecting the credited refunds\n${rule}`);
 
 const beforeWithdraw = await snapshot();
-console.log(
-  `  owed to this claimant   : ${gen(beforeWithdraw.mine)} GEN (expected ${gen(expectedCredits)})`,
-);
-console.log(
-  `  owed to everyone        : ${gen(beforeWithdraw.credited)} GEN (the self-claim refund is owed to the maintainer)`,
-);
+console.log(`  owed to this claimant : ${gen(beforeWithdraw.mine)} GEN`);
 
-let withdrawHash = null;
+let withdrawRecord = null;
 if (beforeWithdraw.mine > 0n) {
-  withdrawHash = await client.writeContract({
+  const withdrawHash = await client.writeContract({
     address,
     functionName: "withdraw",
     args: [],
@@ -202,58 +218,163 @@ if (beforeWithdraw.mine > 0n) {
     interval: 4000,
     retries: 90,
   });
-  console.log(
-    `  withdraw ${withdrawHash}\n  execution=${r.consensus_data?.leader_receipt?.[0]?.execution_result}`,
-  );
+  const withdrawExec =
+    r.consensus_data?.leader_receipt?.[0]?.execution_result ?? "?";
+  console.log(`  withdraw ${withdrawHash}\n  execution=${withdrawExec}`);
 
-  // The transfer is emitted as its own transaction, so finalization of the
-  // withdraw call proves nothing on its own. Wait for the balance.
-  let triggered = [];
+  // The payout is emitted as its own transaction, so the withdraw call
+  // finalizing proves nothing about whether the money moved.
+  let payouts = [];
   try {
-    triggered = await client.getTriggeredTransactionIds({ hash: withdrawHash });
+    const ids = await client.getTriggeredTransactionIds({ hash: withdrawHash });
+    for (const id of ids) {
+      const t = await reader.getTransaction({ hash: id });
+      const pe = t.consensus_data?.leader_receipt?.[0]?.execution_result ?? "?";
+      payouts.push({ tx: id, status: t.status, execution: pe });
+      console.log(`  payout tx ${id}\n    status=${t.status} execution=${pe}`);
+    }
   } catch {
-    /* none */
+    /* none reported */
   }
-  for (const id of triggered) {
-    const t = await reader.getTransaction({ hash: id });
-    console.log(
-      `  payout tx ${id}\n    status=${t.status} execution=${t.consensus_data?.leader_receipt?.[0]?.execution_result ?? "?"}`,
-    );
-  }
+
   await pause(10000);
-}
+  const afterWithdraw = await snapshot();
+  const received = afterWithdraw.claimant - beforeWithdraw.claimant;
 
-const afterWithdraw = await snapshot();
-const received = afterWithdraw.claimant - beforeWithdraw.claimant;
-
-console.log(`
-  claimant balance before  : ${gen(beforeWithdraw.claimant)} GEN
-  claimant balance after   : ${gen(afterWithdraw.claimant)} GEN
-  actually received        : ${gen(received)} GEN
-  still owed to this wallet: ${gen(afterWithdraw.mine)} GEN
-  contract holds           : ${gen(afterWithdraw.contract)} GEN
-  solvent                  : ${afterWithdraw.solvent}
+  console.log(`
+  claimant before : ${gen(beforeWithdraw.claimant)} GEN
+  claimant after  : ${gen(afterWithdraw.claimant)} GEN
+  received        : ${gen(received)} GEN
+  still owed      : ${gen(afterWithdraw.mine)} GEN
+  contract holds  : ${gen(afterWithdraw.contract)} GEN
+  solvent         : ${afterWithdraw.solvent}
 `);
 
-const collectedOk = received === beforeWithdraw.mine && afterWithdraw.mine === 0n;
-if (!collectedOk) failures += 1;
-console.log(
-  collectedOk
-    ? "  ✓ the recipient's balance moved by exactly what was owed"
-    : "  ✗ the refund did NOT reach the recipient",
+  const collectedOk =
+    received === beforeWithdraw.mine && afterWithdraw.mine === 0n;
+  if (!collectedOk) failures += 1;
+  console.log(
+    collectedOk
+      ? "  ✓ the recipient's balance moved by exactly what was owed"
+      : "  ✗ the refund did NOT reach the recipient",
+  );
+
+  withdrawRecord = {
+    tx: withdrawHash,
+    execution: withdrawExec,
+    payout_transactions: payouts,
+    owed_before_atto: beforeWithdraw.mine.toString(),
+    claimant_balance_before: beforeWithdraw.claimant.toString(),
+    claimant_balance_after: afterWithdraw.claimant.toString(),
+    received_atto: received.toString(),
+    still_owed_atto: afterWithdraw.mine.toString(),
+    contract_balance_after: afterWithdraw.contract.toString(),
+    solvent_after: afterWithdraw.solvent,
+    passed: collectedOk,
+  };
+}
+
+/* ------------------------------------------------------- write evidence */
+
+const final = await snapshot();
+const result = {
+  network: "studionet",
+  chain_id: 61999,
+  contract: address,
+  claimant: account.address,
+  recorded_at: new Date().toISOString(),
+  all_passed: failures === 0,
+  conditions: records,
+  withdrawal: withdrawRecord,
+  final_state: {
+    contract_balance: final.contract.toString(),
+    owed: final.owed.toString(),
+    solvent: final.solvent,
+  },
+};
+
+const dir = join(ROOT, "evidence");
+mkdirSync(dir, { recursive: true });
+writeFileSync(
+  join(dir, "rejected-claims-studionet.json"),
+  JSON.stringify(result, null, 2) + "\n",
+  "utf-8",
 );
 
-/* ------------------------------------------------------------ evidence */
-
-console.log(`\n${rule}\n  Transactions\n${rule}`);
-for (const r of rows) {
-  console.log(`  ${r.hash ?? "(not submitted)"}`);
-  console.log(
-    `    ${r.name}: exec=${r.exec}, credited ${gen(r.dCredited)} GEN${r.reason ? `, ${r.reason}` : ""}`,
+/* A readable version, so the evidence can be checked without running code. */
+const md = [];
+md.push("# Rejected-claim evidence, StudioNet");
+md.push("");
+md.push("Produced by `npm run demonstrate:refunds`. Every row is a real");
+md.push("transaction; the hashes are checkable on the explorer.");
+md.push("");
+md.push(`- Network: StudioNet (chain 61999)`);
+md.push(`- Contract: \`${address}\``);
+md.push(`- Claimant: \`${account.address}\``);
+md.push(`- Recorded: ${result.recorded_at}`);
+md.push(`- Result: **${failures === 0 ? "all conditions passed" : `${failures} failed`}**`);
+md.push("");
+md.push("## Each rejection condition");
+md.push("");
+md.push(
+  "A rejected claim must execute successfully, credit the full attached amount back, and leave the bond ledger untouched.",
+);
+md.push("");
+md.push(
+  "| Condition | Execution | Attached | Claimant before → after | Contract before → after | Owed before → after | Solvent |",
+);
+md.push("|---|---|---|---|---|---|---|");
+for (const r of records) {
+  md.push(
+    `| ${r.condition}${r.passed ? "" : " ⚠"} | ${r.execution} | ${gen(r.attached_atto)} | ${gen(r.claimant_balance_before)} → ${gen(r.claimant_balance_after)} | ${gen(r.contract_balance_before)} → ${gen(r.contract_balance_after)} | ${gen(r.owed_before)} → ${gen(r.owed_after)} | ${r.solvent_after} |`,
   );
 }
-if (withdrawHash) console.log(`  ${withdrawHash}\n    withdraw: received ${gen(received)} GEN`);
+md.push("");
+md.push("### Transaction hashes");
+md.push("");
+for (const r of records) {
+  md.push(`- **${r.condition}** — \`${r.tx}\` (${r.execution})`);
+}
+md.push("");
 
+if (withdrawRecord) {
+  md.push("## Collecting the credited refunds");
+  md.push("");
+  md.push(
+    "`withdraw` emits the payout as a separate transaction, so its own finalization proves nothing. What proves the refund is the recipient's balance.",
+  );
+  md.push("");
+  md.push(`- withdraw tx: \`${withdrawRecord.tx}\` (${withdrawRecord.execution})`);
+  for (const p of withdrawRecord.payout_transactions) {
+    // A plain value transfer runs no contract code, so it carries no leader
+    // receipt and reports no execution result. Status 7 is FINALIZED; the
+    // balance change below is what actually proves it landed.
+    const status = p.status === 7 ? "7 (FINALIZED)" : String(p.status);
+    const exec = p.execution === "?" ? "n/a, a plain transfer runs no code" : p.execution;
+    md.push(`- payout tx: \`${p.tx}\` — status ${status}, execution ${exec}`);
+  }
+  md.push(`- owed before: **${gen(withdrawRecord.owed_before_atto)} GEN**`);
+  md.push(
+    `- claimant balance: **${gen(withdrawRecord.claimant_balance_before)} → ${gen(withdrawRecord.claimant_balance_after)} GEN**`,
+  );
+  md.push(`- actually received: **${gen(withdrawRecord.received_atto)} GEN**`);
+  md.push(`- still owed after: ${gen(withdrawRecord.still_owed_atto)} GEN`);
+  md.push(`- contract holds: ${gen(withdrawRecord.contract_balance_after)} GEN`);
+  md.push(`- solvent: ${withdrawRecord.solvent_after}`);
+  md.push("");
+}
+
+md.push("## Final state");
+md.push("");
+md.push(`- contract balance: ${gen(final.contract)} GEN`);
+md.push(`- owed: ${gen(final.owed)} GEN`);
+md.push(`- solvent: ${final.solvent}`);
+md.push("");
+writeFileSync(join(dir, "rejected-claims-studionet.md"), md.join("\n"), "utf-8");
+
+console.log(`\n${rule}`);
+console.log("  evidence/rejected-claims-studionet.md");
+console.log("  evidence/rejected-claims-studionet.json");
 console.log(
   `\n  ${failures === 0 ? "✓ every rejected claim was fully refunded and collectable" : `✗ ${failures} check(s) failed`}\n`,
 );
