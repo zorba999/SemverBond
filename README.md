@@ -203,21 +203,20 @@ diffs are real; the claim of maintainer identity is the staged part.
 
 | Package | Identity | Bond | Policy strength | Claim | Verdict |
 |---|---|---|---|---|---|
-| `pypi:requests` | unverified | 0.505 GEN | **92** | `v2.31.0 → v2.32.0`, custom `HTTPAdapter` broke | REJECTED, 80% |
-| `crates:serde` | unverified | 0.305 GEN | **85** | `v1.0.170 → v1.0.171`, precompiled binary | REJECTED, 98% |
-| `npm:express` | unverified | 0.255 GEN | **20** | `4.18.2 → 4.19.0`, redirect handling changed | REJECTED, 97% |
-| `github:SemverBond` | **control proven** | 0.1 GEN | **80** | none filed | n/a |
+| `pypi:requests` | unverified | 0.505 GEN | **82** | `v2.31.0 → v2.32.0`, custom `HTTPAdapter` broke | REJECTED, 72% |
+| `crates:serde` | unverified | 0.305 GEN | **88** | `v1.0.170 → v1.0.171`, precompiled binary | REJECTED, 95% |
+| `npm:express` | unverified | 0.255 GEN | **15** | `4.18.2 → 4.19.0`, redirect handling changed | REJECTED, 82% |
+| `github:SemverBond` | **control proven** | 0.04 GEN | **82** | two claims, both on its own API | **UPHELD**, major and severe |
 
-Those bonds sum to exactly the 1.165 GEN the contract custodies on chain,
-because each rejected claim folded its forfeited 0.005 stake into the bond
-it failed to take from.
-
-All three currently reject, and the reasons are the interesting part.
+Those four bonds sum to 1.105 GEN. The contract holds 1.125 GEN and owes
+exactly that: 1.105 in bonds plus 0.020 credited to a caller who has not
+collected yet. Each rejected claim folded its forfeited 0.005 stake into the
+bond it failed to take from.
 
 **Express is the thesis.** Validators *did* find the behavioural change in
 `lib/response.js` and still ruled no breach, because that policy reserves the
 right to change any behaviour in any release. The maintainer is protected
-from claims and their badge is worth **20/100**. You cannot write your way
+from claims and their badge is worth **15/100**. You cannot write your way
 out of the system; you can only choose which side of it to be worthless on.
 
 **Requests is the guardrail.** The evidence contains the hunk that rewrites
@@ -225,11 +224,28 @@ out of the system; you can only choose which side of it to be worthless on.
 protects *documented signatures* and the signature did not change, only the
 behaviour behind it. That is a defensible reading of the policy as written.
 
+**SemverBond is the one that got slashed.** The only entry here whose
+control is actually proven is this project, and it is the only one to lose a
+claim. Twice, to an account that is not its maintainer, on breaches of the
+policy it published itself:
+
+| Claim | Change | Verdict | Slashed |
+|---|---|---|---|
+| #4 | `register_package` dropped its `bond_atto` parameter | major, 88% | 0.020 GEN |
+| #5 | returned key `refunded_atto` renamed to `refund_credited_atto` | severe, 95% | 0.040 GEN |
+
+Neither shipped the deprecation notice its own policy requires. The bond is
+down from 0.1 to 0.04 GEN and the trust score from 92 to **65**. Claim #5 is
+recorded end to end, filing through withdrawal, with every hash and balance
+in
+[`evidence/claim-to-withdrawal-studionet.md`](evidence/claim-to-withdrawal-studionet.md);
+claim #4 was settled in an earlier run and is readable from the contract.
+
 An earlier revision of this README advertised the requests claim as upheld
 with a slash. That was one sampling of a non-deterministic judge and did not
-reproduce; the table above is what the deployed contract actually returns.
-The slashing path is covered by the test suite rather than by the seeded
-data.
+reproduce, so the table above is what the deployed contract actually
+returns. The slashing that does appear here is the contract ruling against
+its own author.
 
 ## Architecture
 
