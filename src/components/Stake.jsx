@@ -6,7 +6,9 @@ import {
   preflightClaim,
   confirmClaimLanded,
   collectRefund,
+  confirmPackageRegistered,
   fromAtto,
+  ECOSYSTEMS,
 } from "../lib/contract";
 import { useWallet } from "../wallet/WalletProvider";
 import { STAGE_COPY } from "../lib/format";
@@ -228,8 +230,8 @@ function Status({ busy, stage, error, done, refused, collected, onCollect, addre
     return (
       <div className="form__status form__status--warn">
         <p>
-          <strong>Not filed.</strong> The transaction finalized and executed
-          successfully, but the contract refused the claim: {refused.reason}
+          <strong>Not recorded.</strong> The transaction finalized and
+          executed successfully, but the contract refused it: {refused.reason}
         </p>
         <p className="form__statusNote">
           Your stake was <strong>credited back</strong>, not sent. It is not a
@@ -416,7 +418,9 @@ function RegisterForm({ onDone }) {
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
-        submit((client, onStage) => registerPackage(client, form, onStage));
+        submit((client, onStage) => registerPackage(client, form, onStage), {
+          confirm: (client) => confirmPackageRegistered(client, form),
+        });
       }}
     >
       <p className="form__lede">
@@ -429,7 +433,7 @@ function RegisterForm({ onDone }) {
         <div className="field">
           <label htmlFor="reg-eco">Ecosystem</label>
           <select id="reg-eco" value={form.ecosystem} onChange={set("ecosystem")}>
-            {["npm", "pypi", "crates", "go", "maven", "nuget"].map((e) => (
+            {ECOSYSTEMS.map((e) => (
               <option key={e} value={e}>
                 {e}
               </option>

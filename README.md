@@ -8,7 +8,7 @@ read the policy, fetch the real diff, and decide, with the bond and the
 maintainer's public reliability score both moving on the outcome.
 
 Live on **GenLayer StudioNet** · contract
-[`0x0F1cc9D90d68869eaA4D021389520d371c3Fe4e7`](https://explorer-studio.genlayer.com/address/0x0F1cc9D90d68869eaA4D021389520d371c3Fe4e7)
+[`0xD4f27def5C5c6cbce67fa78132936c4DE6AcE08c`](https://explorer-studio.genlayer.com/address/0xD4f27def5C5c6cbce67fa78132936c4DE6AcE08c)
 
 **Recorded runs are committed in [`evidence/`](evidence/)**: every rejection
 condition and the full claim-to-withdrawal path, with finalized transaction
@@ -107,6 +107,41 @@ exactly the attached amount, the bond ledger does not move, and the wallet
 ends up 0.030 GEN better off, which is the only thing that proves a refund
 happened.
 
+### One dispute, one claim, across every wallet
+
+The duplicate fingerprint is the package and the pinned commits only. The
+claimant is deliberately **not** part of it: keyed per wallet, the identical
+dispute could be filed again from a second address and adjudicated twice on
+the very same evidence. Driven from two wallets on StudioNet in
+[`evidence/dispute-uniqueness-studionet.md`](evidence/dispute-uniqueness-studionet.md).
+
+### A compare GitHub already cut short
+
+The compare endpoint caps `files` at 300 a page and `commits` at 250, and
+says so nowhere in the body, so a truncated response is shaped exactly like
+a complete one. Reading one as complete would let a judge conclude "no such
+change here" from a list the API had already trimmed.
+
+The contract now pages through the file list, and records whether the API
+still had more to give. `compare_complete` travels with the evidence into
+the prompt, where a `none` verdict on an incomplete compare must cap its
+confidence at 40 and say so, and it is stored on the claim as
+`evidence_complete` so a settled verdict stays auditable.
+
+### When a payout does not arrive
+
+`withdraw` clears the credit and emits the transfer as a separate message,
+and the runtime offers no callback for either outcome. Measured on
+StudioNet: a bounced transfer neither fires `__on_errored_message__` nor
+returns the value, so a failure cannot be detected from inside the contract.
+
+`restore_failed_payout` is therefore an explicit repair rather than
+something automatic, and the invariant is what makes it safe. It is capped
+by the **surplus**, what the contract holds beyond everything it already
+owes. If the payout really failed that value is still here and the restore
+is backed; if it succeeded there is no surplus and the call is refused. It
+can never mint and never make the contract insolvent.
+
 ### Finalized is not accepted
 
 Because a refused filing now finalizes *successfully*, the UI cannot treat
@@ -201,17 +236,16 @@ diffs are real; the claim of maintainer identity is the staged part.
 .semverbond in zorba999/SemverBond@HEAD names 0x4e00eda6...02753b9f
 ```
 
-| Package | Identity | Bond | Policy strength | Claim | Verdict |
+| Package | Identity | Bond | Policy strength | Claims | Verdicts |
 |---|---|---|---|---|---|
-| `pypi:requests` | unverified | 0.505 GEN | **82** | `v2.31.0 → v2.32.0`, custom `HTTPAdapter` broke | REJECTED, 72% |
-| `crates:serde` | unverified | 0.305 GEN | **88** | `v1.0.170 → v1.0.171`, precompiled binary | REJECTED, 95% |
-| `npm:express` | unverified | 0.255 GEN | **15** | `4.18.2 → 4.19.0`, redirect handling changed | REJECTED, 82% |
-| `github:SemverBond` | **control proven** | 0.04 GEN | **82** | two claims, both on its own API | **UPHELD**, major and severe |
+| `pypi:requests` | unverified | 0.510 GEN | **85** | 2 | REJECTED, 90% and 96% |
+| `crates:serde` | unverified | 0.305 GEN | **88** | 1 | REJECTED, 92% |
+| `npm:express` | unverified | 0.255 GEN | **15** | 1 | REJECTED, 96% |
+| `github:SemverBond` | **control proven** | 0.100 GEN | **85** | 0 | n/a |
 
-Those four bonds sum to 1.105 GEN. The contract holds 1.125 GEN and owes
-exactly that: 1.105 in bonds plus 0.020 credited to a caller who has not
-collected yet. Each rejected claim folded its forfeited 0.005 stake into the
-bond it failed to take from.
+The contract holds 1.185 GEN and owes exactly that. Each rejected claim
+folded its forfeited 0.005 stake into the bond it failed to take from, which
+is why requests sits above its original 0.5.
 
 **Express is the thesis.** Validators *did* find the behavioural change in
 `lib/response.js` and still ruled no breach, because that policy reserves the
@@ -224,28 +258,18 @@ out of the system; you can only choose which side of it to be worthless on.
 protects *documented signatures* and the signature did not change, only the
 behaviour behind it. That is a defensible reading of the policy as written.
 
-**SemverBond is the one that got slashed.** The only entry here whose
-control is actually proven is this project, and it is the only one to lose a
-claim. Twice, to an account that is not its maintainer, on breaches of the
-policy it published itself:
-
-| Claim | Change | Verdict | Slashed |
-|---|---|---|---|
-| #4 | `register_package` dropped its `bond_atto` parameter | major, 88% | 0.020 GEN |
-| #5 | returned key `refunded_atto` renamed to `refund_credited_atto` | severe, 95% | 0.040 GEN |
-
-Neither shipped the deprecation notice its own policy requires. The bond is
-down from 0.1 to 0.04 GEN and the trust score from 92 to **65**. Claim #5 is
-recorded end to end, filing through withdrawal, with every hash and balance
-in
-[`evidence/claim-to-withdrawal-studionet.md`](evidence/claim-to-withdrawal-studionet.md);
-claim #4 was settled in an earlier run and is readable from the contract.
+**The contract has ruled against its own author.** On an earlier deployment
+`github:SemverBond` lost two claims to an account that was not its
+maintainer, on breaches of the policy this project published itself: a
+dropped parameter on `register_package`, and a returned key renamed from
+`refunded_atto` to `refund_credited_atto`, neither with the deprecation
+notice that policy requires. Recorded with hashes in
+[`evidence/claim-to-withdrawal-studionet.md`](evidence/claim-to-withdrawal-studionet.md).
 
 An earlier revision of this README advertised the requests claim as upheld
 with a slash. That was one sampling of a non-deterministic judge and did not
 reproduce, so the table above is what the deployed contract actually
-returns. The slashing that does appear here is the contract ruling against
-its own author.
+returns.
 
 ## Architecture
 

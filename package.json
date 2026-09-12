@@ -16,7 +16,8 @@
     "test:contract": "pytest tests/direct -v",
     "verify:solvency": "node scripts/verify-solvency.mjs",
     "demonstrate": "node scripts/demonstrate.mjs",
-    "demonstrate:refunds": "node scripts/demonstrate-refunds.mjs"
+    "demonstrate:refunds": "node scripts/demonstrate-refunds.mjs",
+    "demonstrate:uniqueness": "node scripts/demonstrate-uniqueness.mjs"
   },
   "dependencies": {
     "genlayer-js": "1.1.8",

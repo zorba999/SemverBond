@@ -74,6 +74,18 @@ export const getClaim = (client, claimId) =>
 export const getCredits = (client, address) =>
   read(client, "get_credits", [address]);
 
+/**
+ * The ecosystems the contract will actually accept.
+ *
+ * Kept here rather than typed into the form, because the select used to
+ * offer go, maven and nuget, which register_package refuses, and to omit
+ * github, which it accepts. Choosing one of those meant sending a bond to
+ * be told "unsupported ecosystem".
+ *
+ * Must match ECOSYSTEMS in contracts/semver_bond.py.
+ */
+export const ECOSYSTEMS = ["npm", "pypi", "crates", "github"];
+
 /* ----------------------------------------------------------------- writes */
 
 /**
@@ -211,6 +223,31 @@ export async function confirmClaimLanded(client, form) {
         ok: false,
         reason:
           "the network refused it and refunded your stake, most likely a duplicate or two refs on the same commit",
+      };
+}
+
+/**
+ * Did the registration actually take?
+ *
+ * register_package refunds rather than reverting, so a refused registration
+ * still finalizes as a successful transaction. The only honest confirmation
+ * is that the package is now in the registry.
+ */
+export async function confirmPackageRegistered(client, form) {
+  const packageId = `${form.ecosystem}:${form.name.trim()}`;
+  const packages = await client.readContract({
+    address: CONTRACT_ADDRESS,
+    functionName: "list_packages",
+    args: [],
+    jsonSafeReturn: true,
+  });
+  const found = (packages ?? []).some((p) => p.package_id === packageId);
+  return found
+    ? { ok: true }
+    : {
+        ok: false,
+        reason:
+          "the contract refused it and credited your bond back. The usual causes are a name already registered, or the .semverbond control file not naming your address",
       };
 }
 

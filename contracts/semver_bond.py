@@ -209,6 +209,13 @@ MAX_PATCH_FOCUS = 2600
 MAX_COMMITS = 20
 MAX_COMMIT_CHARS = 160
 
+# GitHub's compare endpoint caps `files` at 300 per page and `commits` at
+# 250, and says so nowhere in the body. A compare that hits the cap looks
+# exactly like a complete one, so a judge would read "no such change here"
+# from a list the API had already cut short. Detected, then paged through.
+GITHUB_FILE_PAGE = 300
+MAX_COMPARE_PAGES = 4
+
 # Relevance ranking. A release compare is mostly noise - CI config, docs,
 # lockfiles - and a naive alphabetical truncation keeps exactly the wrong
 # files. Ranking is pure and deterministic, so strict equality still holds.
@@ -337,6 +344,7 @@ class Claim:
     policy_version_at_filing: u256
     base_sha: str  # base_ref resolved to an immutable commit
     head_sha: str  # head_ref resolved to an immutable commit
+    evidence_complete: bool  # whether GitHub returned the whole compare
 
 
 # --------------------------------------------------------------------------
@@ -657,6 +665,12 @@ Rules for your decision:
    happen: still answer tier "none" for want of proof, but your confidence
    MUST be 60 or lower and your reasoning must say the evidence was partial.
    Only claim high confidence in "none" when nothing relevant was omitted.
+6. Read "compare_complete" FIRST. If it is false, GitHub itself cut the
+   compare short before this contract ever saw it, so the file list is not
+   the full set of changes and you cannot tell what is missing. In that case
+   a "none" verdict MUST have confidence of 40 or lower and must say the
+   compare was incomplete. A breach verdict is still allowed, because a
+   change you CAN see is evidence regardless of what was cut.
 
 Reply with JSON only:
 {{"breach": true or false,
@@ -737,6 +751,7 @@ class SemverBond(gl.Contract):
     total_credited_atto: u256  # value settled to claimants, not yet withdrawn
     total_refunded_atto: u256  # cumulative refunds credited to rejected callers
     returned_atto: u256  # value from outbound transfers that came back failed
+    total_restored_atto: u256  # credits put back after a payout did not arrive
 
     def __init__(self):
         self.owner = gl.message.sender_address
@@ -748,6 +763,7 @@ class SemverBond(gl.Contract):
         self.total_credited_atto = u256(0)
         self.total_refunded_atto = u256(0)
         self.returned_atto = u256(0)
+        self.total_restored_atto = u256(0)
 
     # ---------------------------------------------------------------- writes
 
@@ -1049,10 +1065,13 @@ class SemverBond(gl.Contract):
                 claimant, stake, "both refs resolve to the same commit"
             )
 
-        # One dispute, one claim. The fingerprint is the pinned commits, not
-        # the tag names, so re-filing under an alias for the same commit is
-        # still a duplicate.
-        fingerprint = f"{key}|{base_sha}|{head_sha}|{claimant.lower()}"
+        # One dispute, one claim, across every wallet. The fingerprint is
+        # the package and the pinned commits only: the claimant is
+        # deliberately NOT part of it, or the same dispute could be filed
+        # again from a second address and adjudicated twice on identical
+        # evidence. Using the commits rather than the tag names also means
+        # re-filing under an alias for the same commit is still a duplicate.
+        fingerprint = f"{key}|{base_sha}|{head_sha}"
         if fingerprint in self.claim_keys:
             existing = int(self.claim_keys[fingerprint])
             return self._reject_filing(
@@ -1082,6 +1101,8 @@ class SemverBond(gl.Contract):
             policy_version_at_filing=u256(int(package.policy_version)),
             base_sha=base_sha,
             head_sha=head_sha,
+            # Not known until adjudication fetches the compare.
+            evidence_complete=True,
         )
         self.claim_ids.append(claim_id)
         self.claim_keys[fingerprint] = claim_id
@@ -1150,6 +1171,7 @@ class SemverBond(gl.Contract):
         claim.reasoning = str(verdict["reasoning"])
         claim.files_seen = u256(int(summary["files_changed"]))
         claim.commits_seen = u256(int(summary["total_commits"]))
+        claim.evidence_complete = bool(summary.get("compare_complete", True))
 
         stake = int(claim.stake_atto)
 
@@ -1231,6 +1253,53 @@ class SemverBond(gl.Contract):
         """
         self.returned_atto = u256(int(self.returned_atto) + int(gl.message.value))
 
+    @gl.public.write
+    def restore_failed_payout(self, to_hex: str, amount_atto: str) -> str:
+        """
+        Put a credit back after a payout that never reached its recipient.
+
+        withdraw clears the credit and emits the transfer as a separate
+        message, and the runtime gives this contract no callback for either
+        outcome: on StudioNet a bounced transfer neither fires
+        __on_errored_message__ nor returns the value here. So a failure
+        cannot be detected from inside, and this has to be an explicit
+        repair rather than something automatic.
+
+        What makes it safe is that the invariant is the proof. The restore
+        is capped by the SURPLUS, what the contract holds beyond everything
+        it already owes. If the payout really failed, that value is still
+        here and shows as surplus, so the restore is backed. If the payout
+        succeeded, there is no surplus and the call is refused. It can
+        therefore never mint, and never make the contract insolvent.
+
+        Owner-gated, because the surplus is a shared pool and nothing in the
+        message identifies who a failed payout belonged to. A production
+        deployment would want a proof-carrying version of this.
+        """
+        if gl.message.sender_address != self.owner:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} owner only")
+
+        amount = int(amount_atto)
+        if amount <= 0:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} amount must be positive")
+
+        who = to_hex.strip()
+        if not who.startswith("0x") or len(who) != 42:
+            raise gl.vm.UserError(f"{ERR_EXPECTED} not an address")
+
+        held = int(gl.get_contract_at(gl.message.contract_address).balance)
+        owed = int(self.total_locked_atto) + int(self.total_credited_atto)
+        surplus = held - owed
+        if amount > surplus:
+            raise gl.vm.UserError(
+                f"{ERR_EXPECTED} only {surplus} unowed atto are available to restore"
+            )
+
+        self._credit(who, amount)
+        self.total_credited_atto = u256(int(self.total_credited_atto) + amount)
+        self.total_restored_atto = u256(int(self.total_restored_atto) + amount)
+        return str(amount)
+
     @gl.public.view
     def preflight_claim(
         self,
@@ -1304,6 +1373,11 @@ class SemverBond(gl.Contract):
             # Value from payouts that bounced. Held, owed to nobody, and
             # visible rather than silently inflating the surplus.
             "returned_failed_atto": str(returned),
+            "restored_to_date_atto": str(int(self.total_restored_atto)),
+            # What the contract holds beyond everything it owes. A payout
+            # that never arrived shows up here, and caps what
+            # restore_failed_payout is allowed to put back.
+            "surplus_atto": str(held - (locked + credited)),
             "solvent": held >= locked + credited,
             "accounting": ACCOUNTING_MODEL,
         }
@@ -1505,32 +1579,59 @@ class SemverBond(gl.Contract):
         url = f"https://api.github.com/repos/{repo}/compare/{base}...{head}"
 
         def fetch() -> str:
-            response = gl.nondet.web.get(
-                url,
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "User-Agent": "semverbond-intelligent-contract",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
+            def get_page(page: int):
+                """One page of the compare, with the usual error mapping."""
+                response = gl.nondet.web.get(
+                    f"{url}?per_page={GITHUB_FILE_PAGE}&page={page}",
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": "semverbond-intelligent-contract",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+
+                status = int(response.status)
+                if status == 404:
+                    raise gl.vm.UserError(
+                        f"{ERR_EXTERNAL} compare not found: {repo} {base}...{head}"
+                    )
+                if status in (403, 429):
+                    raise gl.vm.UserError(f"{ERR_TRANSIENT} github rate limited")
+                if status >= 500:
+                    raise gl.vm.UserError(f"{ERR_TRANSIENT} github unavailable")
+                if status != 200:
+                    raise gl.vm.UserError(f"{ERR_EXTERNAL} github returned {status}")
+
+                body = response.body
+                if not body:
+                    raise gl.vm.UserError(f"{ERR_TRANSIENT} empty response body")
+                return json.loads(bytes(body).decode("utf-8"))
+
+            data = get_page(1)
+
+            # Page while the API keeps handing back full pages. Bounded, so
+            # a very large compare still terminates; whether it terminated
+            # early is recorded rather than hidden.
+            raw_files = list(data.get("files") or [])
+            pages_read = 1
+            while (
+                len(data.get("files") or []) == GITHUB_FILE_PAGE
+                and pages_read < MAX_COMPARE_PAGES
+            ):
+                pages_read += 1
+                data = get_page(pages_read)
+                raw_files.extend(data.get("files") or [])
+
+            # Still a full page at the last one we read: the API has more.
+            files_truncated_by_api = (
+                len(data.get("files") or []) == GITHUB_FILE_PAGE
             )
 
-            status = int(response.status)
-            if status == 404:
-                raise gl.vm.UserError(
-                    f"{ERR_EXTERNAL} compare not found: {repo} {base}...{head}"
-                )
-            if status in (403, 429):
-                raise gl.vm.UserError(f"{ERR_TRANSIENT} github rate limited")
-            if status >= 500:
-                raise gl.vm.UserError(f"{ERR_TRANSIENT} github unavailable")
-            if status != 200:
-                raise gl.vm.UserError(f"{ERR_EXTERNAL} github returned {status}")
-
-            body = response.body
-            if not body:
-                raise gl.vm.UserError(f"{ERR_TRANSIENT} empty response body")
-
-            data = json.loads(bytes(body).decode("utf-8"))
+            # Commits are capped at 250 regardless of paging, and
+            # total_commits is the honest count.
+            page_commits = data.get("commits") or []
+            reported_commits = int(data.get("total_commits", 0))
+            commits_truncated_by_api = reported_commits > len(page_commits)
 
             raw_files = data.get("files") or []
 
@@ -1571,7 +1672,7 @@ class SemverBond(gl.Contract):
             omitted_names = sorted(item[1] for item in dropped)[:40]
 
             messages = []
-            for entry in (data.get("commits") or [])[:MAX_COMMITS]:
+            for entry in page_commits[:MAX_COMMITS]:
                 text = str((entry.get("commit") or {}).get("message", ""))
                 messages.append(_clip(text.split("\n")[0], MAX_COMMIT_CHARS))
             messages.sort()
@@ -1582,8 +1683,18 @@ class SemverBond(gl.Contract):
                     "base": base,
                     "head": head,
                     "status": str(data.get("status", "")),
-                    "total_commits": int(data.get("total_commits", 0)),
+                    "total_commits": reported_commits,
                     "files_changed": len(raw_files),
+                    # Whether GitHub handed over the whole compare, as
+                    # opposed to whether WE truncated it afterwards. The two
+                    # are different, and only this one means the judge is
+                    # reasoning about a list the API itself cut short.
+                    "compare_complete": not (
+                        files_truncated_by_api or commits_truncated_by_api
+                    ),
+                    "api_truncated_files": files_truncated_by_api,
+                    "api_truncated_commits": commits_truncated_by_api,
+                    "compare_pages_read": pages_read,
                     "files_shown": len(files),
                     "files_omitted": len(dropped),
                     "source_files_omitted": omitted_source,
@@ -1801,6 +1912,9 @@ class SemverBond(gl.Contract):
             # head_ref above are only labels; these are what was judged.
             "base_sha": str(claim.base_sha),
             "head_sha": str(claim.head_sha),
+            # False means GitHub cut the compare short, so the verdict was
+            # reached on a file list that was never complete.
+            "evidence_complete": bool(claim.evidence_complete),
             "policy_version_at_filing": int(claim.policy_version_at_filing),
             "policy_snapshot": _clip(str(claim.policy_snapshot), 400),
             # stake_atto and payout_atto above are bookkeeping, not funds.

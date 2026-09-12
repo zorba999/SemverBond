@@ -60,8 +60,19 @@ class RefundProbe(gl.Contract):
 
     @gl.public.write.payable
     def __on_errored_message__(self) -> None:
-        """A failed outbound transfer returns its value here."""
-        self.attempts.append(f"returned {int(gl.message.value)}")
+        """
+        A failed outbound transfer returns its value here.
+
+        Records who the runtime says the sender is, because restoring the
+        credit correctly depends on being able to identify the recipient the
+        failed payout was meant for.
+        """
+        self.attempts.append(
+            f"returned value={int(gl.message.value)}"
+            f" sender={gl.message.sender_address.as_hex}"
+            f" origin={gl.message.origin_address.as_hex}"
+            f" self={gl.message.contract_address.as_hex}"
+        )
 
     @gl.public.view
     def held(self) -> str:

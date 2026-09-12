@@ -11,6 +11,7 @@ and the contract's own accounting reads.
 |---|---|
 | [rejected-claims-studionet.md](rejected-claims-studionet.md) | All eight ways a claim can be refused, each with the finalized hash, execution result, claimant and contract balances before and after, and the accounting reads. Then the credited refunds are collected and the wallet's balance is checked. |
 | [claim-to-withdrawal-studionet.md](claim-to-withdrawal-studionet.md) | The full accepted path: file, adjudicate, withdraw, with the contract's held and owed figures at every step. |
+| [dispute-uniqueness-studionet.md](dispute-uniqueness-studionet.md) | Two different wallets filing the identical package and commit pair. The first files it; the second is refused and has its stake credited back. |
 | [rejected-claims-studionet.json](rejected-claims-studionet.json) | The same rejection data, machine readable, with every figure in atto. |
 
 ## Regenerating
@@ -24,6 +25,10 @@ npm run demonstrate:refunds
 
 ```bash
 npm run demonstrate
+```
+
+```bash
+npm run demonstrate:uniqueness
 ```
 
 Each run spends real testnet GEN and appends new transactions, so the
